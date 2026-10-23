@@ -1,0 +1,37 @@
+Meeting minutes 10/23/2026
+
+Discussion on UQ
+ - Multi-level Monte Carlo
+   - Run several monte carlo sims with increasing order of accuracy
+     - Quicker than running 
+ - Stochastic Collocation
+   - Feed a few samples of inputs, get outputs, connect with interpolating function
+ - Monte Carolo
+   - Sample many many inputs, get outputs.
+   
+ - Methods we chose for extension: stochastic collocation (non-intrusive PCE) and Monte Carlo
+
+ - Test problems: we will do convergence studies for both methods on 2 benchmark problems from project statement
+ - Benchmark problem 1: ND Logo explosion
+ - Benchmark problem 2: 2D airfoil 
+
+Extension Proposal
+ - Requirements: 
+ A one-page extension proposal is due Monday, November 2, 2026 for instructor approval, one per extension
+(so a team pursuing three individual extensions submits three). It must state who is working on it, the topic
+and its motivation, the planned scope (justified against the number of people), the role AI tools will play,
+the verification plan (what evidence will convince the reader the extension is correct), and a fallback plan in
+case the full goal proves out of reach.
+
+
+ - We write Monte Carlo and non-intrusive PCE
+ - Have AI write intrusive PCE?
+
+ - Responsibilities
+   - Topic & Motivation (Abstract): Dylan
+   - Scope & Fallback: Whit
+   - Methods - MC: Sam
+   - Methods - PCE: Whit
+   - Verification plan: Dylan
+   
+ - Draft done by 10/30
