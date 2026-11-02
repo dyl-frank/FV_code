@@ -1,0 +1,8 @@
+The main goal of uncertainty quantification is to map uncertainty in a problem's input parameters to a distribution of likely values of an output parameter of interest. For example, Sanchez-Linares et al.\ \cite{sanches_MC_2016} model tsunami dynamics using a Monte-Carlo Finite Volume Method. They use a two-layer Savage-Hunter system of equations, which is a modification of the shallow-water equations which is used to model media of different porosities and densities (this is useful for studying how landslides impact tsunami formation). The main output parameter of interest for these simulations is the tsunami layer height. Uncertain input parameters include the Coulomb angle, densities, and friction coefficients of the landslide layers. These input parameters are assigned a mean and it is assumed the values take a 40\% variance around this mean. The Monte Carlo FVM then takes three steps. First, a random sample of input parameters is taken from the distribution. Second, the FVM solution is obtained using the sampled inputs. Third, output statistics are obtained. The authors take a total of 1,024 samples from each distribution of input parameters to show convergence. Our proposal will use this three-step sample-simulate-average process to obtain output statistics. The final estimation of output parameters will be done using an ensemble mean (adopted from \cite{sanches_MC_2016}):
+\[
+
+E_m = \frac{1}{M} \sum_{k=1}^M \tilde{u},
+
+\]
+
+where $\tilde{u}$ is the numerical solution from the FVM discretization, $M$ is the number of samples, and $E_m$ is the expectation of the random solution field. Specific output parameters of interest will be specified in the verification benchmarks listed below.
