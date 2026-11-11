@@ -19,8 +19,11 @@ def reconstruct(Q,p)
 # \param[out] QR: right face values of the conserved variables, shape (n_vars, *N)
 ##################################################################################
 
-# no-op for now, just return zeros
+    # first-order reconstruction (p=1) is just piecewise constant, so we return cell-centered values
 
-    return [np.zeros_like(Q), np.zeros_like(Q)]
+    QL = Q
+    QR = Q
+
+    return [QL, QR]
 
 
