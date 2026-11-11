@@ -1,4 +1,7 @@
+from types import SimpleNamespace
+
 from cfdedu_py.util.struct import struct
+from src.CLAW import LinearAdvectionDiffusion
 
 
 def Advection(ndim):
@@ -24,7 +27,15 @@ def _eval_advec_vflux_nrml(U, dU, pars, X, t, N):
 
 
 def _eval_advec_inumflux_upwind(UI, UO, pars, X, t, N):
-    pass  # TODO
+    import numpy as np
+    
+    # Godunov's REA method (upwind) for linear advection
+    ndim = X.shape[0]
+    velocity = pars[1:ndim + 1, :]
+    vn = np.sum(velocity * N, axis=0)
+
+    return np.where(vn >= 0.0, vn * UI, vn * UO)
+
 
 
 def _eval_advec_bndstvc(bndcnd, U, pars, X, t, N):
