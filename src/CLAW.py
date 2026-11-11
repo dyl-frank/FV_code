@@ -23,6 +23,9 @@ class CLAW:
         self.Q = np.zeros((self.n_vars, *self.N))
         self.F_invisc = np.zeros((self.n_vars, *self.N))
         self.F_visc = np.zeros((self.n_vars, *self.N))
+        self.F = np.zeros((self.n_vars, *self.N))
+
+        # TODO: Store eigenvalues
 
         # Exact quantities
         self.q = np.zeros((self.n_vars, *self.N))
