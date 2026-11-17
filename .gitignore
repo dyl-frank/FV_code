@@ -221,3 +221,12 @@ __marimo__/
 
 # Latex
 *.synctex.gz
+
+# Notes
+*meeting_notes
+
+# Outputs
+*.npz
+*.npy
+*.vtk
+*.vtu

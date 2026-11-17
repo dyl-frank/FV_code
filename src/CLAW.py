@@ -10,41 +10,50 @@ def heaviside(s):
 
 
 class CLAW:
-    def __init__(self, inp, mesh):
+    """Base class: solution storage on a ``mesh.Mesh``.
+
+    Cell data has shape (n_vars, ncells), with cells numbered by the flat index of
+    the mesh (for Cartesian meshes use ``mesh.to_grid`` to get (n_vars, *grid_shape)).
+    """
+
+    def __init__(self, mesh, n_vars):
         # Useful mesh properties for easy access
+        self.mesh = mesh
         self.d = mesh.dim
-        self.N = tuple(mesh.ncells)
-        self.xc = mesh.xc
-        self.dV = mesh.dV
-        self.inp = inp
-        self.n_vars = inp.n_vars
+        self.ncells = mesh.ncells
+        self.cell_centers = mesh.cell_centers      # (d, ncells)
+        self.cell_volumes = mesh.cell_volumes      # (ncells,)
+        self.n_vars = n_vars
 
         # Numerical quantities
-        self.Q = np.zeros((self.n_vars, *self.N))
-        self.F_invisc = np.zeros((self.n_vars, *self.N))
-        self.F_visc = np.zeros((self.n_vars, *self.N))
-        self.F = np.zeros((self.n_vars, *self.N))
+        self.Q = np.zeros((self.n_vars, self.ncells))
+        self.F_invisc = np.zeros((self.n_vars, self.ncells))
+        self.F_visc = np.zeros((self.n_vars, self.ncells))
+        self.F = np.zeros((self.n_vars, self.ncells))
 
         # TODO: Store eigenvalues
 
         # Exact quantities
-        self.q = np.zeros((self.n_vars, *self.N))
-        self.f_invisc = np.zeros((self.n_vars, *self.N))
-        self.f_visc = np.zeros((self.n_vars, *self.N))
+        self.q = np.zeros((self.n_vars, self.ncells))
+        self.f_invisc = np.zeros((self.n_vars, self.ncells))
+        self.f_visc = np.zeros((self.n_vars, self.ncells))
 
     def eval_at_cell_centers(self, func: Callable) -> np.ndarray:
-        """func(x0, x1, ...) evaluated on the cell-center grid, indexed (i, j, ...) as xc."""
+        """func(x0, x1, ...) evaluated at the cell centers; returns shape (ncells,) (or (n, ncells))."""
         nargs = len(signature(func).parameters)
         if nargs != self.d:
             raise TypeError(f"expected a function of {self.d} args for a {self.d}D mesh, got {nargs}")
-        return np.asarray(func(*np.meshgrid(*self.xc, indexing="ij")), dtype=float)
+        return np.asarray(func(*self.cell_centers), dtype=float)
 
     def set_initial_condition(self, ic: np.ndarray | Callable):
-        """ic is an array (n_vars, *N) or a function ic(x0, x1, ...) -> (n_vars, *N)."""
+        """ic is an array (n_vars, ncells) or a function ic(x0, x1, ...) -> (n_vars, ncells).
+        For a single variable the leading axis may be omitted."""
         Q = self.eval_at_cell_centers(ic) if callable(ic) else np.asarray(ic, dtype=float)
+        if self.n_vars == 1 and Q.shape == (self.ncells,):
+            Q = Q[None]
 
-        if Q.shape != (self.n_vars, *self.N):
-            raise ValueError(f"expected initial condition of shape {(self.n_vars, *self.N)}, got {Q.shape}")
+        if Q.shape != (self.n_vars, self.ncells):
+            raise ValueError(f"expected initial condition of shape {(self.n_vars, self.ncells)}, got {Q.shape}")
         self.Q = Q
 
 
@@ -63,10 +72,8 @@ class ScalarCLAW(CLAW):
     """
     BCS = ()
 
-    def __init__(self, inp, mesh, nu=0.0):
-        super().__init__(inp, mesh)
-        if self.n_vars != 1:
-            raise ValueError(f"{type(self).__name__} is a scalar PDE (n_vars must be 1)")
+    def __init__(self, mesh, nu=0.0):
+        super().__init__(mesh, n_vars=1)
         self.nu = self.eval_at_cell_centers(nu) if callable(nu) else nu
 
     def flux_visc(self, u, g):
@@ -91,8 +98,8 @@ class LinearAdvectionDiffusion(ScalarCLAW):
     """
     BCS = ("char", "dbc", "nbc")
 
-    def __init__(self, inp, mesh, beta, nu=0.0):
-        super().__init__(inp, mesh, nu)
+    def __init__(self, mesh, beta, nu=0.0):
+        super().__init__(mesh, nu)
         self.beta = np.asarray(beta, dtype=float)
         if self.beta.shape[0] != self.d:
             raise ValueError(f"beta must have {self.d} components along its first axis")
@@ -143,8 +150,8 @@ class Burgers(ScalarCLAW):
     """
     BCS = ("char", "dbc", "out")
 
-    def __init__(self, inp, mesh, nu=0.0):
-        super().__init__(inp, mesh, nu)
+    def __init__(self, mesh, nu=0.0):
+        super().__init__(mesh, nu)
         if self.d != 1:
             raise ValueError("Burgers' equation is one-dimensional (mesh.dim must be 1)")
 
