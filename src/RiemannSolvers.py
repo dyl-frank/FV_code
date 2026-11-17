@@ -1,4 +1,6 @@
-#TODO: HLL, Solve numerical flux for given mesh and Q values / grad Q values. Reassign to CLAW
+import numpy as np
+
+#TODO: Reassign to CLAW
 
 # TODO (not now): Flux limiter
 from Reconstruct import reconstruct
@@ -7,38 +9,34 @@ import numpy as np
 
 
 class RiemannSolvers:
-    def __init__(self, claw):
-        self.claw = claw
-        beta = np.asarray(claw.beta, dtype=float)
-        self.a = float(beta[0])  # Assuming beta is a 1D array with the velocity in the x-direction
 
-    def hll_flux(self, QL, QR):
-        fL = self.claw.flux_invisc(QL)[:, 0, :]
-        fR = self.claw.flux_invisc(QR)[:, 0, :]
+    def __init__(self, Q, c, fl, fr, s1, s2):
+        self.fl, self.fr = fl, fr
+        self.s1, self.s2 = s1, s2
+        self.Q = Q
 
-        sL = min(0.0, self.a)
-        sR = max(0.0, self.a)
+    def update_reimann_solver(self, Q, fl, fr, s1, s2):
+        # Call at beginning of each time step with the rest of the updates
+        self.fl, self.fr = fl, fr
+        self.s1, self.s2 = s1, s2
+        self.Q = Q
 
-        if sL >= 0:
-            return fL
-        elif sR <= 0:
-            return fR
-        else:
-            return (fL*sR - fR*sL + sL*sR*(QR-QL)) / (sR - sL)
+    def solve_F_HLL(self):
         
-    def rhs(self, Q):
-        # Reconstuct face values from cell-centered values
-        qleft, qright = reconstruct(Q, p=1)  # p=1 for first-order reconstruction
-        # For periodic bcs, face 0 and face N are the same interface
-        QL = np.concatenate((qright[:, -1:], qright), axis=1)
-        QR = np.concatenate((qleft, qleft[:, :1]), axis=1)
+        ql = np.roll(self.Q, 1, axis=-1)
+        qr = np.roll(self.Q, -1, axis=-1)
 
-        # Compute numerical fluxes at faces
-        F = self.hll_flux(QL, QR)
-        # Compute divergence of fluxes and return as rhs
-        dx = np.asarray(self.claw.dV, dtype=float)
-        dF = -(F[:,1:] - F[:,:-1]) / dx
-        return dF
+        if self.s1 >= 0:
+            return self.fl
+        elif self.s2 <= 0:
+            return self.fr
+        else:
+            return (self.s2 * self.fl - self.s1 * self.fr + self.s1 * self.s2 * (qr - ql)) / (self.s2 - self.s1)
 
-def ApplyFluxLimiter():
-    pass
+    def solve_F_ROE(self, Q, grad_Q, CLAW):
+        pass
+
+
+
+    def ApplyFluxLimiter():
+        pass
