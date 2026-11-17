@@ -11,7 +11,7 @@ Reconstruction is done using a polynomial of degree p, which is determined by th
 This reconstruction is then fed to the numerical flux function to compute fluxes across cell faces.
 '''
 
-def reconstruct(Q,p)
+def reconstruct(Q, p):
 ##################################################################################
 # \param[in] Q: cell-centered values of the conserved variables, shape (n_vars, *N)
 # \param[in] p: degree of the polynomial used for reconstruction
