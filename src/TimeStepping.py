@@ -4,11 +4,16 @@ import RiemannSolvers
 
 
 class TimeStepper:
-    def __init__(self, claw: CLAW, riemann_solver: RiemannSolver, type = "rk4", cfl = 0.2,):
+    def __init__(self, claw: CLAW, riemann_solver: RiemannSolvers, type = "rk4", cfl = 0.2,):
         self.type = type
         self.cfl = cfl
         self.claw = claw
         self.riemann_solver = riemann_solver
+
+    # need to implement claw update or use a smaller object to hold highly used values
+    # def update_values(self):
+    #     self.claw.update_values()
+    #     self.reimann_solver.update_reimann_solver(self.claw.Q, self.claw.fl, self.claw.fr, self.claw.s1, self.claw.s2)
 
     # def advance_time_step(self, dt):
         #  rk3(self.claw.Q, dt)
@@ -17,8 +22,10 @@ class TimeStepper:
     # def compute_minimum_dt(self, wave speed... )
     # def run(T_end):
         # for t < T_end:
+
             # advance_timestep()
-            # write_to_output()
+            # update_values()
+            # write_to_output()   # Only at end of the simulation, faster to write to an array and split later for paraview
 
         # compute minimum timestep
 
