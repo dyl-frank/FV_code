@@ -9,7 +9,7 @@ from mesh import build_1d_cartesian_mesh
 from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper
 
-mesh = build_1d_cartesian_mesh(np.linspace(0.0, 1.0, 1000), periodic=True)
+mesh = build_1d_cartesian_mesh(np.linspace(0.0, 1.0, 10001), periodic=True)
 xc = mesh.cell_centers[0]
 
 CFL = 0.4
@@ -27,6 +27,6 @@ timestepper = TimeStepper(claw, solver, type="rk4", cfl=CFL)
 
 timestepper.run(T_end=END_TIME,
                 output_dir=Path("./output"), 
-                output_every=0)
+                output_every=10)
 
 

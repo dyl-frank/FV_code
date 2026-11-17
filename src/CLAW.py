@@ -100,7 +100,10 @@ class LinearAdvectionDiffusion(ScalarCLAW):
 
     def __init__(self, mesh, beta, nu=0.0):
         super().__init__(mesh, nu)
-        self.beta = np.asarray(beta, dtype=float)
+        if callable(beta):
+            self.beta = self.eval_at_cell_centers(beta)
+        else:
+            self.beta = np.asarray(beta, dtype=float)
         if self.beta.shape[0] != self.d:
             raise ValueError(f"beta must have {self.d} components along its first axis")
 

@@ -4,20 +4,6 @@ import numpy as np
 
 
 class RiemannSolver:
-    """First-order finite-volume right-hand side for a CLAW on a mesh.Mesh.
-
-    solve_F(Q) returns dQ/dt = -(1/V) sum_faces A_f F_n, shape (n_vars, ncells).
-    F_n is the inviscid numerical flux chosen by `type`:
-        "rusanov" : local Lax-Friedrichs   (solve_F_Rusanov)
-        "hll"     : HLL two-wave solver    (solve_F_HLL)
-        "roe"     : not implemented yet    (solve_F_ROE)
-    The viscous flux is not included yet.
-
-    bc : optional dict {boundary label: (bc name, qb)} using the claw's
-        f_boundary (e.g. {1: ("dbc", 0.0), 2: ("char", 0.0)}). Boundary faces
-        whose label is not listed use simple outflow (the interior flux).
-    """
-
     def __init__(self, claw, type: str = "rusanov", bc: dict | None = None):
         self.claw = claw
         self.mesh = claw.mesh
@@ -53,22 +39,22 @@ class RiemannSolver:
         return np.abs(u).max(axis=0)                      # e.g. Burgers: |u|
 
     # ----------------------------------------------------------------
-    # Numerical fluxes: (uL, uR, n) -> F_n, shape (n_vars, k)
+    # Numerical fluxes: (ql, qr, n) -> F_n, shape (n_vars, k)
     # ----------------------------------------------------------------
-    def solve_F_Rusanov(self, uL, uR, n):
-        s = np.maximum(self._wave_speed(uL, n), self._wave_speed(uR, n))
-        return 0.5 * (self._normal_flux(uL, n) + self._normal_flux(uR, n)) - 0.5 * s * (uR - uL)
+    def solve_F_Rusanov(self, ql, qr, n):
+        s = np.maximum(self._wave_speed(ql, n), self._wave_speed(qr, n))
+        return 0.5 * (self._normal_flux(ql, n) + self._normal_flux(qr, n)) - 0.5 * s * (qr - ql)
 
-    def solve_F_HLL(self, uL, uR, n):
-        fl, fr = self._normal_flux(uL, n), self._normal_flux(uR, n)
-        lam_l, lam_r = self._signed_speed(uL, n), self._signed_speed(uR, n)
-        s1 = np.minimum(lam_l, lam_r)                     # left / right wave speed estimates
-        s2 = np.maximum(lam_l, lam_r)
+    def solve_F_HLL(self, ql, qr, n):
+        fl, fr = self._normal_flux(ql, n), self._normal_flux(qr, n)
+        # left / right wave speed estimates
+        s1 = np.minimum(self._signed_speed(ql, n), self._signed_speed(qr, n))
+        s2 = np.maximum(self._signed_speed(ql, n), self._signed_speed(qr, n))
         denom = np.where(s2 - s1 == 0.0, 1.0, s2 - s1)
-        star = (s2 * fl - s1 * fr + s1 * s2 * (uR - uL)) / denom
+        star = (s2 * fl - s1 * fr + s1 * s2 * (qr - ql)) / denom
         return np.where(s1 >= 0, fl, np.where(s2 <= 0, fr, star))
 
-    def solve_F_Roe(self, uL, uR, n):
+    def solve_F_Roe(self, ql, qr, n):
         raise NotImplementedError("Roe solver not implemented yet")
 
     def ApplyFluxLimiter(self):
