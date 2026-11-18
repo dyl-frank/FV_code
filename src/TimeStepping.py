@@ -33,16 +33,21 @@ class TimeStepper:
                             for f in range(mesh.nfaces)], axis=0)     
         else:
             speed = np.abs(claw.Q).max(axis=0)                        
-        return self.cfl * float(np.min(h / np.maximum(speed, 1e-14)))
+        dt = self.cfl * float(np.min(h / np.maximum(speed, 1e-14)))
+        nu = float(np.max(getattr(claw, "nu", 0.0)))
+        return dt
 
     def run(self,
             T_end: float = 1.0,
             output_format: str = "npz",
             output_dir: Path = Path("./output"),
-            output_every: int = 0):
+            output_every: int = 0,
+            output_times: list | None = None):
 
         t, step = 0.0, 0
         times, Qs, Fs = [], [], []
+        # requested snapshot times inside (0, T_end], sorted and unique
+        pending = sorted({float(tt) for tt in (output_times or []) if 0.0 < tt <= T_end})
 
         def snapshot():
             self.claw.F = self.riemann_solver.solve_F(self.claw.Q)
@@ -51,19 +56,33 @@ class TimeStepper:
             Fs.append(self.claw.F.copy())
 
         snapshot() # save initial condition
+
         while t < T_end:
             dt = min(self.compute_minimum_dt(), T_end - t)
+            hit = bool(pending) and pending[0] - t <= dt       # land exactly on the next requested time
+            if hit:
+                dt = pending[0] - t
             self.advance_time_step(dt)
-            t += dt
             step += 1
-            if output_every > 0 and step % output_every == 0 and t < T_end:
+
+            # Output cases
+            if hit:
+                t = pending.pop(0)
+            elif dt >= T_end - t:
+                t = T_end
+            else:
+                t += dt
+
+            if hit or (output_every > 0 and step % output_every == 0 and t < T_end):
                 snapshot()
-                print(f"Dumped output at t = {t:.4e} with dt = {dt:.4e}" )
-                
-        snapshot()
+                print(f"Dumped output at t = {t:.4e}, step {step},  with dt = {dt:.4e}")
+
+        if times[-1] != t:                                     # final state, unless just saved
+            snapshot()
 
         self.write_to_output(np.array(times), np.array(Qs), np.array(Fs),
                              output_format, Path(output_dir))
+        
         return t
 
     def write_to_output(self, times, Qs, Fs, output_format="npz", output_dir=Path("./output")):

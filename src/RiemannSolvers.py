@@ -38,6 +38,11 @@ class RiemannSolver:
             return np.broadcast_to(self.claw.max_wave_speed(n), u.shape[-1:])
         return np.abs(u).max(axis=0)                      # e.g. Burgers: |u|
 
+    def _nu(self, nb):
+        """Diffusion coefficient at the faces (average of the two cells if nu varies)."""
+        nu = np.asarray(getattr(self.claw, "nu", 0.0), dtype=float)
+        return nu if nu.ndim == 0 else 0.5 * (nu + nu[..., nb])
+
     # ----------------------------------------------------------------
     # Numerical fluxes: (ql, qr, n) -> F_n, shape (n_vars, k)
     # ----------------------------------------------------------------
@@ -69,22 +74,32 @@ class RiemannSolver:
         for f in range(mesh.nfaces):
             nb = mesh.neighbor_cell[f]
             n = mesh.face_normals[:, f]                   # (d, ncells)
-            flux = np.empty_like(Q)
 
-            # interior (and periodic) faces
+            # Everything is evaluated on all cells (so spatially varying claw
+            # coefficients like beta(x), nu(x) line up with n), then selected by mask.
             i = nb >= 0
-            flux[:, i] = self._numerical_flux(Q[:, i], Q[:, nb[i]], n[:, i])
+            nb_safe = np.where(i, nb, np.arange(mesh.ncells))
+            qr = Q[:, nb_safe]
+            flux = self._numerical_flux(Q, qr, n)                 # interior (and periodic) faces
+
+            # Viscous flux  -nu dq/dn, two-point gradient across the face.
+            # d = distance between the two cell centers along n (V / A per cell).
+            hl = mesh.cell_volumes / mesh.face_areas[f]
+            hr = hl[nb_safe]
+            nu = self._nu(nb_safe)
+            flux = flux - nu * (qr - Q) / (0.5 * (hl + hr))
 
             # boundary faces
             b = ~i
             if b.any():
-                flux[:, b] = self._normal_flux(Q[:, b], n[:, b])      # default: outflow
+                flux = np.where(b, self._normal_flux(Q, n), flux)     # default: outflow
                 for label, (name, qb) in self.bc.items():
                     m = mesh.boundary_labels[f] == label
                     if m.any():
-                        u, nm = Q[:, m], n[:, m]
-                        g = np.zeros((u.shape[0], mesh.dim, u.shape[-1]))
-                        flux[:, m] = claw.f_boundary(u, g, nm, name, qb=qb, gb=0.0)
+                        # one-sided gradient from the cell center to the boundary face (distance hl/2)
+                        q_face = claw.q_boundary(Q, n, name, qb=qb)
+                        g = ((q_face - Q) / (0.5 * hl))[:, None, :] * n[None]     # (n_vars, d, ncells)
+                        flux = np.where(m, claw.f_boundary(Q, g, n, name, qb=qb, gb=0.0), flux)
 
             rhs -= flux * mesh.face_areas[f] / mesh.cell_volumes
         return rhs
