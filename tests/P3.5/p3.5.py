@@ -11,13 +11,13 @@ from TimeStepping import TimeStepper
 
 mesh = build_cartesian_mesh(
     np.array(
-        [np.linspace(0.0, 1.0, 1000), np.linspace(0.0, 1.0, 1000)]
+        [np.linspace(0.0, 1.0, 400), np.linspace(0.0, 1.0, 400)]
     ),
     periodic=True
 )
 
 xc = mesh.cell_centers[0]
-CFL = 0.4
+CFL = 0.8
 END_TIME = 1.0
 
 ic = lambda x1, x2: np.cos( 4.0 * np.pi * x2 )
@@ -32,6 +32,6 @@ timestepper = TimeStepper(claw, solver, type="rk4", cfl=CFL)
 
 timestepper.run(T_end=END_TIME,
                 output_dir=Path("./output"), 
-                output_every=0)
+                output_every=10)
 
 
