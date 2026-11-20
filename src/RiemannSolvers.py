@@ -35,7 +35,7 @@ class RiemannSolver:
     def _wave_speed(self, u, n):
         """Largest wave-speed magnitude along n, shape (k,)."""
         if hasattr(self.claw, "max_wave_speed"):
-            return np.broadcast_to(self.claw.max_wave_speed(n), u.shape[-1:])
+            return np.broadcast_to(self.claw.max_wave_speed(n, u), u.shape[-1:])
         return np.abs(u).max(axis=0)                      # e.g. Burgers: |u|
 
     def _nu(self, nb):
@@ -53,8 +53,13 @@ class RiemannSolver:
     def solve_F_HLL(self, ql, qr, n):
         fl, fr = self._normal_flux(ql, n), self._normal_flux(qr, n)
         # left / right wave speed estimates
-        s1 = np.minimum(self._signed_speed(ql, n), self._signed_speed(qr, n))
-        s2 = np.maximum(self._signed_speed(ql, n), self._signed_speed(qr, n))
+        if hasattr(self.claw, "wave_speeds"):                 # systems: v.n -+ c
+            lo_l, hi_l = self.claw.wave_speeds(ql, n)
+            lo_r, hi_r = self.claw.wave_speeds(qr, n)
+            s1, s2 = np.minimum(lo_l, lo_r), np.maximum(hi_l, hi_r)
+        else:
+            s1 = np.minimum(self._signed_speed(ql, n), self._signed_speed(qr, n))
+            s2 = np.maximum(self._signed_speed(ql, n), self._signed_speed(qr, n))
         denom = np.where(s2 - s1 == 0.0, 1.0, s2 - s1)
         star = (s2 * fl - s1 * fr + s1 * s2 * (qr - ql)) / denom
         return np.where(s1 >= 0, fl, np.where(s2 <= 0, fr, star))
@@ -102,7 +107,7 @@ class RiemannSolver:
                         flux = np.where(m, claw.f_boundary(Q, g, n, name, qb=qb, gb=0.0), flux)
 
             rhs -= flux * mesh.face_areas[f] / mesh.cell_volumes
-        return rhs
+        return rhs + claw.source(Q, None)
 
 
 # backwards-compatible name

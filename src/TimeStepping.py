@@ -27,9 +27,9 @@ class TimeStepper:
         """CFL-limited time step: cfl * min_cell(h / max wave speed)."""
         claw = self.claw
         mesh = claw.mesh
-        h = mesh.cell_widths.min(axis=0)                              
+        h = mesh.cell_widths.min(axis=0)
         if hasattr(claw, "max_wave_speed"):
-            speed = np.max([claw.max_wave_speed(mesh.face_normals[:, f])
+            speed = np.max([claw.max_wave_speed(mesh.face_normals[:, f], claw.Q)
                             for f in range(mesh.nfaces)], axis=0)     
         else:
             speed = np.abs(claw.Q).max(axis=0)                        
@@ -89,16 +89,29 @@ class TimeStepper:
         # Q, F: (nsnap, n_vars, ncells); times: (nsnap,)
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
+        claw = self.claw
+        mesh = claw.mesh
+
+        # Labeled fields from the claw (e.g. H, eta, h, v for shallow water), stacked over
+        # snapshots: scalars (nsnap, ncells), vectors (nsnap, d, ncells). Saved as "f_<name>".
+        fields = {}
+        for Q, F in zip(Qs, Fs):
+            for name, arr in claw.output_fields(Q, F).items():
+                fields.setdefault(name, []).append(np.array(arr, dtype=float))
+        labeled = {f"f_{name}": np.array(vals) for name, vals in fields.items()}
+        labeled["field_names"] = np.array(list(fields))
+
         if output_format == "npz":
-            mesh = self.claw.mesh
-            np.savez(output_dir / "solution.npz", t=times, x=self.claw.cell_centers, Q=Qs, F=Fs,
+            np.savez(output_dir / "solution.npz", t=times, x=claw.cell_centers, Q=Qs, F=Fs,
                      node_coords=mesh.node_coords, cell_nodes=mesh.cell_nodes,
-                     element_type=mesh.element_type)
+                     element_type=mesh.element_type, **labeled)
         elif output_format == "npy":
             np.save(output_dir / "t.npy", times)
-            np.save(output_dir / "x.npy", self.claw.cell_centers)
+            np.save(output_dir / "x.npy", claw.cell_centers)
             np.save(output_dir / "Q.npy", Qs)
             np.save(output_dir / "F.npy", Fs)
+            for key, arr in labeled.items():
+                np.save(output_dir / f"{key}.npy", arr)
         else:
             raise ValueError(f"Unknown output format '{output_format}' (use 'npz' or 'npy')")
 

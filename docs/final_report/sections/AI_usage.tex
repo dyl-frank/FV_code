@@ -2,4 +2,8 @@ Claude Sonnet 5.5 (medium):
 \begin{itemize}
     \item Converted provided MatLab Code to Python with readable variable names. The meshing package was used in the final version.
     \item added vtk extension to \path{post_processing_utilities/plot_output.py}
+    \item \path{src/CLAW.py}: Added \texttt{output\_fields} so each claw writes labeled quantities (e.g.\ $H$, $\eta$, $h$, $v$) that \path{plot_output.py} converts to ParaView files.
+    \item \path{src/fast_solver.py}: optional numba-accelerated drop-in classes (\texttt{FastRiemannSolver}, \texttt{FastTimeStepper}) in a separate file that does not modify the other modules. Its results match the NumPy implementation to about $10^{-15}$ relative error.
+    \item Debugging help on the test scripts: for example the analytic solution on a periodic domain was not wrapped back into the domain, the viscous term was missing from the solver.
+    \item Verification by the assistant was limited to comparison against exact solutions (advection, diffusion decay, steady boundary layer), mass conservation, and agreement between the NumPy and numba paths. The authors are responsible for reviewing and validating all AI-written code.
 \end{itemize}
