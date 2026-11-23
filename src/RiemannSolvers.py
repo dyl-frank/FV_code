@@ -73,9 +73,29 @@ class RiemannSolver:
     # ----------------------------------------------------------------
     # Right-hand side
     # ----------------------------------------------------------------
+    def _cell_gradients(self, Q):
+        """Green-Gauss cell gradients (n_vars, d, ncells) of Q, using the boundary state q^B on
+        boundary faces. Needed by systems whose viscous flux depends on the full gradient."""
+        mesh, claw = self.mesh, self.claw
+        G = np.zeros((Q.shape[0], mesh.dim, mesh.ncells))
+        for f in range(mesh.nfaces):
+            nb = mesh.neighbor_cell[f]
+            n = mesh.face_normals[:, f]
+            i = nb >= 0
+            q_face = 0.5 * (Q + Q[:, np.where(i, nb, np.arange(mesh.ncells))])
+            for label, (name, qb) in self.bc.items():
+                m = mesh.boundary_labels[f] == label
+                if m.any():
+                    q_face = np.where(m, claw.q_boundary(Q, n, name, qb=qb), q_face)
+            G += q_face[:, None, :] * n[None] * (mesh.face_areas[f] / mesh.cell_volumes)
+        return G
+
     def solve_F(self, Q):
         mesh, claw = self.mesh, self.claw
         rhs = np.zeros_like(Q)
+        # full-gradient viscous flux (Navier-Stokes): corrected face gradients from cell gradients
+        full_visc = getattr(claw, "full_viscous", False) and claw.mu > 0.0
+        G = self._cell_gradients(Q) if full_visc else None
         for f in range(mesh.nfaces):
             nb = mesh.neighbor_cell[f]
             n = mesh.face_normals[:, f]                   # (d, ncells)
@@ -92,7 +112,16 @@ class RiemannSolver:
             hl = mesh.cell_volumes / mesh.face_areas[f]
             hr = hl[nb_safe]
             nu = self._nu(nb_safe)
-            flux = flux - nu * (qr - Q) / (0.5 * (hl + hr))
+            if full_visc:
+                # g = average of the cell gradients, with the normal component replaced by the
+                # two-point difference across the face
+                gavg = 0.5 * (G + G[:, :, nb_safe])
+                corr = (qr - Q) / (0.5 * (hl + hr)) - np.einsum("mdk,dk->mk", gavg, n)
+                g_face = gavg + corr[:, None, :] * n[None]
+                fv = claw.flux_visc(0.5 * (Q + qr), g_face)
+                flux = flux - np.einsum("mdk,dk->mk", fv, n)
+            else:
+                flux = flux - nu * (qr - Q) / (0.5 * (hl + hr))
 
             # boundary faces
             b = ~i
@@ -103,7 +132,11 @@ class RiemannSolver:
                     if m.any():
                         # one-sided gradient from the cell center to the boundary face (distance hl/2)
                         q_face = claw.q_boundary(Q, n, name, qb=qb)
-                        g = ((q_face - Q) / (0.5 * hl))[:, None, :] * n[None]     # (n_vars, d, ncells)
+                        dq = (q_face - Q) / (0.5 * hl)
+                        if full_visc:      # keep the cell's tangential gradient, normal part from q^B
+                            g = G + (dq - np.einsum("mdk,dk->mk", G, n))[:, None, :] * n[None]
+                        else:
+                            g = dq[:, None, :] * n[None]                  # (n_vars, d, ncells)
                         flux = np.where(m, claw.f_boundary(Q, g, n, name, qb=qb, gb=0.0), flux)
 
             rhs -= flux * mesh.face_areas[f] / mesh.cell_volumes

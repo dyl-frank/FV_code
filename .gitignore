@@ -230,3 +230,9 @@ __marimo__/
 *.npy
 *.vtk
 *.vtu
+*.pvd
+# keep the small bathymetry cache for the tsunami case so nobody has to download it
+# !extension/tsunami/data/*.npz
+
+# other
+extension/tsunami/*

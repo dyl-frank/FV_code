@@ -33,9 +33,10 @@ class TimeStepper:
                             for f in range(mesh.nfaces)], axis=0)     
         else:
             speed = np.abs(claw.Q).max(axis=0)                        
-        dt = self.cfl * float(np.min(h / np.maximum(speed, 1e-14)))
-        nu = float(np.max(getattr(claw, "nu", 0.0)))
-        return dt
+        rate = np.maximum(speed, 1e-14) / h
+        if hasattr(claw, "effective_viscosity"):                      # eq. (73): + 2 nu_eff / h^2
+            rate = rate + 2.0 * claw.effective_viscosity(claw.Q) / h**2
+        return self.cfl / float(np.max(rate))
 
     def run(self,
             T_end: float = 1.0,

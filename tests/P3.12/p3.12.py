@@ -10,7 +10,7 @@ from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper
 
 
-mesh = build_cartesian_mesh([np.linspace(0, 50, 401), np.linspace(0, 50, 401)])   # no periodic
+mesh = build_cartesian_mesh([np.linspace(0, 50, 401), np.linspace(0, 50, 401)]) 
 CFL = 0.4
 END_TIME = 2.0
 
