@@ -100,5 +100,5 @@ fig.savefig(
     dpi=300,
     bbox_inches="tight",
 )
-plt.show()
+plt.close()
 

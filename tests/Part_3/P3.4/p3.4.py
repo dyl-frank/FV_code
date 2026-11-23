@@ -18,7 +18,7 @@ mesh = build_cartesian_mesh(
 )
 
 CFL = 0.4
-END_TIME = 6.0 * 2.0**0.5
+END_TIME = 6 * 2.0**0.5
 
 ic = lambda x1, x2: np.exp( -0.5 * (x1*x1 + x2*x2) )
 speed = 1.0 / 2.0**0.5
@@ -67,7 +67,6 @@ fig.suptitle(f"P3.4 Linear advection at t = {END_TIME:.3f}")
 
 figure_path = Path(__file__).resolve().parent / "p3.4.png"
 fig.savefig(figure_path, dpi=300, bbox_inches="tight")
-plt.show()
 plt.close()
 
 

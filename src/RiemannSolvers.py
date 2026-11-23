@@ -82,9 +82,11 @@ class RiemannSolver:
     def solve_F(self, Q):
         mesh, claw = self.mesh, self.claw
         rhs = np.zeros_like(Q)
-        x = mesh.cell_centers[0] # cell-centered coordintes
-        dx = mesh.cell_widths[0] # cell widths (dx)
-        QL, QR = Reconstruct.reconstruct(Q, dx, p=self.p)  # left and right face values
+        QL, QR , Qbottom, Qtop= Reconstruct.reconstruct(Q, mesh, p=self.p)  # left and right face values
+        face_states = [(QL,QR)]
+        if mesh.dim ==2:
+            face_states.append((Qbottom, Qtop))
+
         for f in range(mesh.nfaces):
             nb = mesh.neighbor_cell[f]
             n = mesh.face_normals[:, f]                   # (d, ncells)
@@ -93,11 +95,17 @@ class RiemannSolver:
             # coefficients like beta(x), nu(x) line up with n), then selected by mask.
             i = nb >= 0
             nb_safe = np.where(i, nb, np.arange(mesh.ncells))
-            right_face = n[0] > 0
-            qminus = np.where(right_face, QR, QL) # minus = interior cell
-            qplus = np.where(right_face, QL[:, nb_safe], QR[:, nb_safe]) # plus = neighbor cell
-            flux = self._numerical_flux(qminus, qplus, n)                 # interior (and periodic) faces
 
+            axis = f % mesh.dim
+            is_upper_face = f >= mesh.dim
+            lower_state, upper_state = face_states[axis]
+
+            qminus = upper_state if is_upper_face else lower_state
+            qplus_state = lower_state if is_upper_face else upper_state
+            qplus = qplus_state[:, nb_safe]
+
+            flux = self._numerical_flux(qminus, qplus, n)                 # interior (and periodic) faces
+            
             # Viscous flux  -nu dq/dn, two-point gradient across the face.
             # d = distance between the two cell centers along n (V / A per cell).
             hl = mesh.cell_volumes / mesh.face_areas[f]
