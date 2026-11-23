@@ -24,18 +24,31 @@ class TimeStepper:
         self._step = schemes[self.type]
 
     def compute_minimum_dt(self):
-        """CFL-limited time step: cfl * min_cell(h / max wave speed)."""
+        """CFL-limited time step, eq. (73) of the project:
+
+            dt = cfl / max_cells sum_k ( S_k / dx_k + 2 nu / dx_k^2 )
+
+        S_k is the fastest wave speed in direction k (max over the cell's two faces normal
+        to k on hcube cells; max over all faces on simplices, whose cell_widths are the
+        inradius-type length 2|K|/|dK| in every direction). nu is the diffusion coefficient
+        (nu_eff = nu for advection-diffusion and Burgers').
+        """
         claw = self.claw
         mesh = claw.mesh
-        h = mesh.cell_widths.min(axis=0)
+        widths = mesh.cell_widths                                       # (d, ncells)
         if hasattr(claw, "max_wave_speed"):
-            speed = np.max([claw.max_wave_speed(mesh.face_normals[:, f], claw.Q)
-                            for f in range(mesh.nfaces)], axis=0)     
+            speeds = np.array([np.broadcast_to(claw.max_wave_speed(mesh.face_normals[:, f], claw.Q),
+                                               (mesh.ncells,)) for f in range(mesh.nfaces)])
+        else:                                                           # e.g. Burgers: |u|
+            speeds = np.tile(np.abs(claw.Q).max(axis=0), (mesh.nfaces, 1))
+        if mesh.element_type == "hcube":
+            d = mesh.dim
+            S = np.maximum(speeds[:d], speeds[d:])                      # (d, ncells), faces k and k + d
         else:
-            speed = np.abs(claw.Q).max(axis=0)                        
-        dt = self.cfl * float(np.min(h / np.maximum(speed, 1e-14)))
-        nu = float(np.max(getattr(claw, "nu", 0.0)))
-        return dt
+            S = np.tile(speeds.max(axis=0), (mesh.dim, 1))
+        nu = np.asarray(getattr(claw, "nu", 0.0), dtype=float)
+        rate = np.sum(S / widths + 2.0 * nu / widths ** 2, axis=0)
+        return self.cfl / max(float(np.max(rate)), 1e-14)
 
     def run(self,
             T_end: float = 1.0,

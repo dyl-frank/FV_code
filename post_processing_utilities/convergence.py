@@ -1,0 +1,267 @@
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import numpy as np
+
+NORMS = ("L1", "L2", "Linf")
+
+
+# ====================================================================
+# Helpers
+# ====================================================================
+def periodic_wrap(x, lower, upper):
+    """Map x into [lower, upper), for exact solutions on periodic domains."""
+    return (np.asarray(x) - lower) % (upper - lower) + lower
+
+
+def mesh_size(mesh):
+    """Characteristic mesh size h = (|Omega| / ncells)^(1/d)."""
+    return float((mesh.cell_volumes.sum() / mesh.ncells) ** (1.0 / mesh.dim))
+
+
+def observed_order(errors, h):
+    """Observed order between consecutive levels: log(e_i / e_{i+1}) / log(h_i / h_{i+1})."""
+    errors, h = np.asarray(errors, dtype=float), np.asarray(h, dtype=float)
+    h = h.reshape(h.shape + (1,) * (errors.ndim - 1))          # (nlevels, 1) for (nlevels, n_vars)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        return np.log(errors[:-1] / errors[1:]) / np.log(h[:-1] / h[1:])
+
+
+def fitted_order(errors, h):
+    """Least-squares slope of log(error) vs log(h) over all levels."""
+    return float(np.polyfit(np.log(h), np.log(errors), 1)[0])
+
+
+def _as_vars(values, n_vars, npts):
+    values = np.asarray(values, dtype=float)
+    if values.shape == (npts,):
+        values = values[None]
+    return np.broadcast_to(values, (n_vars, npts))
+
+
+def exact_cell_averages(exact, t, mesh, n_vars, n_quad=3):
+    """Exact solution averaged over each cell, shape (n_vars, ncells).
+
+    Tensor Gauss-Legendre quadrature on Cartesian meshes, cell centers otherwise
+    (or if n_quad <= 1).
+    """
+    if mesh.grid_coords is None or n_quad <= 1:
+        return _as_vars(exact(t, *mesh.cell_centers), n_vars, mesh.ncells)
+
+    xi, w = np.polynomial.legendre.leggauss(n_quad)          # on [-1, 1], weights sum to 2
+    xi, w = 0.5 * (xi + 1.0), 0.5 * w                        # on [0, 1], weights sum to 1
+    # Per direction: cell lower edge and width, flattened in mesh order (first axis fastest)
+    idx = np.indices(mesh.grid_shape).reshape(mesh.dim, -1, order="F")
+    lo = np.array([g[i] for g, i in zip(mesh.grid_coords, idx)])          # (d, ncells)
+    dx = np.array([np.diff(g)[i] for g, i in zip(mesh.grid_coords, idx)])
+
+    avg = np.zeros((n_vars, mesh.ncells))
+    for q in np.ndindex(*(n_quad,) * mesh.dim):
+        pts = lo + xi[list(q)][:, None] * dx
+        avg += np.prod(w[list(q)]) * _as_vars(exact(t, *pts), n_vars, mesh.ncells)
+    return avg
+
+
+def error_norms(Q, Q_exact, volumes):
+    """Volume-weighted L1, L2 and max errors per variable: {norm: (n_vars,)}."""
+    e = np.abs(Q - Q_exact)
+    V = volumes / volumes.sum()
+    return {"L1": (e * V).sum(axis=1),
+            "L2": np.sqrt((e ** 2 * V).sum(axis=1)),
+            "Linf": e.max(axis=1)}
+
+
+# ====================================================================
+# Study
+# ====================================================================
+def convergence_study(build, exact, T_end, levels, *,
+                      name="problem", out_dir="convergence",
+                      dt_over_h=None, n_quad=3, var_names=None,
+                      expected_order=None, plot=True, save_solutions=False, verbose=True):
+    """Run ``build(n)`` for every n in ``levels`` to ``T_end`` and measure the error.
+
+    Parameters
+    ----------
+    build : callable n -> TimeStepper, ready to run.
+    exact : callable (t, x0, x1, ...) -> (n_vars, npts) or (npts,).
+    T_end : time at which the error is measured (Remark 11: T, or t*/2 for T8).
+    levels : at least two refinement parameters (the spec asks for >= 4), coarse to fine.
+    dt_over_h : fix dt = dt_over_h * h_min on every level (Remark 13); None uses CFL.
+    n_quad : Gauss points per direction for exact cell averages (1 = cell centers).
+    var_names : labels for the components of Q (default: claw.var_names).
+    expected_order : drawn as a reference slope and checked in the summary.
+    save_solutions : also write each level's solution.npz to out_dir/<name>_n<n>/.
+
+    Returns
+    -------
+    dict with keys
+        "n", "h", "ncells"           : per level
+        "errors"[norm]               : (nlevels, n_vars)
+        "order"[norm]                : (nlevels - 1, n_vars) observed order between levels
+        "fit"[norm]                  : (n_vars,) least-squares slope over all levels
+        "x", "Q", "Q_exact"          : per-level cell centers, final solution, exact averages
+        "var_names"
+    Also writes <name>_convergence.pdf, <name>_solutions.pdf (1D/2D), and a text table
+    <name>_convergence.txt plus a LaTeX table <name>_convergence.tex into out_dir.
+    """
+    levels = list(levels)
+    if len(levels) < 2:
+        raise ValueError("need at least two refinement levels")
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    res = {"n": levels, "h": [], "ncells": [], "x": [], "Q": [], "Q_exact": [],
+           "errors": {k: [] for k in NORMS}}
+
+    for n in levels:
+        stepper = build(n)
+        claw, mesh = stepper.claw, stepper.claw.mesh
+        h = mesh_size(mesh)
+        if dt_over_h is not None:
+            dt_fixed = dt_over_h * float(mesh.cell_widths.min())
+            stepper.compute_minimum_dt = lambda dt_fixed=dt_fixed: dt_fixed
+
+        level_dir = out_dir / f"{name}_n{n}"
+        t_final = stepper.run(T_end=T_end, output_dir=level_dir, output_times=[T_end])
+        if not save_solutions:
+            (level_dir / "solution.npz").unlink(missing_ok=True)
+            try:
+                level_dir.rmdir()
+            except OSError:
+                pass
+
+        Q = np.asarray(claw.Q, dtype=float)
+        Q_ex = exact_cell_averages(exact, t_final, mesh, claw.n_vars, n_quad)
+        errs = error_norms(Q, Q_ex, mesh.cell_volumes)
+
+        res["h"].append(h)
+        res["ncells"].append(mesh.ncells)
+        res["x"].append(mesh.cell_centers)
+        res["Q"].append(Q)
+        res["Q_exact"].append(Q_ex)
+        for k in NORMS:
+            res["errors"][k].append(errs[k])
+        if verbose:
+            print(f"[{name}] n = {n:>6}  ncells = {mesh.ncells:>8}  h = {h:.3e}  "
+                  + "  ".join(f"{k} = {errs[k].max():.3e}" for k in NORMS))
+
+    res["h"] = np.array(res["h"])
+    res["errors"] = {k: np.array(v) for k, v in res["errors"].items()}         # (nlevels, n_vars)
+    res["order"] = {k: observed_order(v, res["h"]) for k, v in res["errors"].items()}
+    res["fit"] = {k: np.array([fitted_order(v[:, i], res["h"]) for i in range(v.shape[1])])
+                  for k, v in res["errors"].items()}
+    res["var_names"] = list(var_names or getattr(claw, "var_names", None)
+                            or [f"q{i}" for i in range(claw.n_vars)])
+    res["T_end"] = t_final
+    res["expected_order"] = expected_order
+
+    table = format_table(res, name)
+    (out_dir / f"{name}_convergence.txt").write_text(table)
+    (out_dir / f"{name}_convergence.tex").write_text(format_latex(res, name))
+    if verbose:
+        print(table)
+    if plot:
+        plot_convergence(res, name, out_dir / f"{name}_convergence.pdf")
+        plot_solutions(res, name, out_dir / f"{name}_solutions.pdf")
+    return res
+
+
+# ====================================================================
+# Reporting
+# ====================================================================
+def format_table(res, name="problem"):
+    lines = [f"Convergence study: {name}   (t = {res['T_end']:.6g})"]
+    for i, var in enumerate(res["var_names"]):
+        lines.append(f"\nvariable {var}")
+        head = f"{'n':>7} {'ncells':>9} {'h':>11}" + "".join(f" {k + ' err':>12} {'order':>7}" for k in NORMS)
+        lines += [head, "-" * len(head)]
+        for j, n in enumerate(res["n"]):
+            row = f"{n:>7} {res['ncells'][j]:>9} {res['h'][j]:>11.4e}"
+            for k in NORMS:
+                order = "" if j == 0 else f"{res['order'][k][j - 1, i]:.3f}"
+                row += f" {res['errors'][k][j, i]:>12.4e} {order:>7}"
+            lines.append(row)
+        lines.append("least-squares fit: " + ", ".join(f"{k} {res['fit'][k][i]:.3f}" for k in NORMS))
+        if res.get("expected_order") is not None:
+            p = res["expected_order"]
+            lines.append(f"expected order {p}: finest-pair L1 order = {res['order']['L1'][-1, i]:.3f}")
+    return "\n".join(lines) + "\n"
+
+
+def format_latex(res, name="problem"):
+    """One booktabs table per variable, ready to \\input into the report."""
+    sub = {"L1": "1", "L2": "2", "Linf": r"\infty"}
+    header = r"$n$ & $h$ & " + " & ".join(r"$\|e\|_{" + sub[k] + "}$ & order" for k in NORMS) + r" \\"
+    out = []
+    for i, var in enumerate(res["var_names"]):
+        out += [r"\begin{tabular}{rr" + "rr" * len(NORMS) + "}", r"\toprule", header, r"\midrule"]
+        for j, n in enumerate(res["n"]):
+            cells = [f"{n}", f"{res['h'][j]:.3e}"]
+            for k in NORMS:
+                cells += [f"{res['errors'][k][j, i]:.3e}",
+                          "--" if j == 0 else f"{res['order'][k][j - 1, i]:.2f}"]
+            out.append(" & ".join(cells) + r" \\")
+        out += [r"\bottomrule", r"\end{tabular}",
+                f"% {name}, variable {var}, t = {res['T_end']:.6g}", ""]
+    return "\n".join(out)
+
+
+def plot_convergence(res, name="problem", save=None):
+    """log-log error vs h for each norm and variable, with reference slopes."""
+    h = res["h"]
+    n_vars = len(res["var_names"])
+    fig, axes = plt.subplots(1, n_vars, figsize=(5.5 * n_vars, 4.5), squeeze=False)
+    for i, ax in enumerate(axes[0]):
+        for k, marker in zip(NORMS, "osd"):
+            e = res["errors"][k][:, i]
+            ax.loglog(h, e, marker + "-", label=f"{k} (fit {res['fit'][k][i]:.2f})")
+        # reference slopes anchored at the coarsest L1 error
+        e0 = res["errors"]["L1"][0, i]
+        slopes = sorted({1, 2} | ({res["expected_order"]} if res.get("expected_order") else set()))
+        for p, ls in zip(slopes, ("--", ":", "-.")):
+            ax.loglog(h, e0 * (h / h[0]) ** p * 0.5, "k" + ls, lw=1, label=f"slope {p}")
+        ax.set(xlabel="h", ylabel="error", title=f"{name}: {res['var_names'][i]}")
+        ax.grid(True, which="both", alpha=0.3)
+        ax.legend(fontsize=8)
+    fig.tight_layout()
+    if save:
+        fig.savefig(save, dpi=200)
+        plt.close(fig)
+    return fig
+
+
+def plot_solutions(res, name="problem", save=None):
+    """Remark 12: 1D -> every level and the exact solution on one plot per variable.
+    2D -> finest numerical solution, exact solution and error (first variable)."""
+    dim = res["x"][0].shape[0]
+    n_vars = len(res["var_names"])
+    if dim == 1:
+        fig, axes = plt.subplots(1, n_vars, figsize=(5.5 * n_vars, 4.5), squeeze=False)
+        colors = plt.cm.viridis(np.linspace(0, 0.9, len(res["n"])))
+        for i, ax in enumerate(axes[0]):
+            for j, c in enumerate(colors):
+                x = res["x"][j][0]
+                o = np.argsort(x)
+                ax.plot(x[o], res["Q"][j][i, o], "o", ms=2.5, color=c,
+                        label=f"n = {res['n'][j]}")
+            x = res["x"][-1][0]
+            o = np.argsort(x)
+            ax.plot(x[o], res["Q_exact"][-1][i, o], "k-", lw=1.2, label="exact")
+            ax.set(xlabel="x", ylabel=res["var_names"][i], title=f"{name} at t = {res['T_end']:.4g}")
+            ax.legend(fontsize=8)
+    elif dim == 2:
+        x, y = res["x"][-1]
+        Q, Qe = res["Q"][-1][0], res["Q_exact"][-1][0]
+        fig, axes = plt.subplots(1, 3, figsize=(15, 4.5))
+        for ax, data, title in zip(axes, (Q, Qe, Q - Qe), ("numerical", "exact", "error")):
+            tc = ax.tricontourf(x, y, data, levels=30)
+            fig.colorbar(tc, ax=ax)
+            ax.set(xlabel="$x_1$", ylabel="$x_2$", aspect="equal",
+                   title=f"{name} {title} (n = {res['n'][-1]}, t = {res['T_end']:.4g})")
+    else:
+        return None
+    fig.tight_layout()
+    if save:
+        fig.savefig(save, dpi=200)
+        plt.close(fig)
+    return fig
