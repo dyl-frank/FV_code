@@ -28,20 +28,25 @@ class RiemannSolver:
     # ----------------------------------------------------------------
     # Helpers
     # ----------------------------------------------------------------
-    def _normal_flux(self, u, n):
-        """f_invisc(u) . n, shape (n_vars, k)."""
-        return np.einsum("mdk,dk->mk", self.claw.flux_invisc(u), n)
+    # `face` holds coefficients evaluated once per face (claw.face_coeffs, e.g. a spatially
+    # varying beta) so both cells sharing a face compute the same flux (conservation).
+    def _face_coeffs(self, nb):
+        return self.claw.face_coeffs(nb) if hasattr(self.claw, "face_coeffs") else {}
 
-    def _signed_speed(self, u, n):
+    def _normal_flux(self, u, n, face=None):
+        """f_invisc(u) . n, shape (n_vars, k)."""
+        return np.einsum("mdk,dk->mk", self.claw.flux_invisc(u, **(face or {})), n)
+
+    def _signed_speed(self, u, n, face=None):
         """Wave speed along n, shape (k,) (scalar laws: beta.n or u n)."""
         if hasattr(self.claw, "_beta_n"):
-            return np.broadcast_to(self.claw._beta_n(n), u.shape[-1:])
+            return np.broadcast_to(self.claw._beta_n(n, **(face or {})), u.shape[-1:])
         return u[0] * n[0]                                # Burgers
 
-    def _wave_speed(self, u, n):
+    def _wave_speed(self, u, n, face=None):
         """Largest wave-speed magnitude along n, shape (k,)."""
         if hasattr(self.claw, "max_wave_speed"):
-            return np.broadcast_to(self.claw.max_wave_speed(n, u), u.shape[-1:])
+            return np.broadcast_to(self.claw.max_wave_speed(n, u, **(face or {})), u.shape[-1:])
         return np.abs(u).max(axis=0)                      # e.g. Burgers: |u|
 
     def _nu(self, nb):
@@ -52,25 +57,26 @@ class RiemannSolver:
     # ----------------------------------------------------------------
     # Numerical fluxes: (ql, qr, n) -> F_n, shape (n_vars, k)
     # ----------------------------------------------------------------
-    def solve_F_Rusanov(self, ql, qr, n):
-        s = np.maximum(self._wave_speed(ql, n), self._wave_speed(qr, n))
-        return 0.5 * (self._normal_flux(ql, n) + self._normal_flux(qr, n)) - 0.5 * s * (qr - ql)
+    def solve_F_Rusanov(self, ql, qr, n, face=None):
+        s = np.maximum(self._wave_speed(ql, n, face), self._wave_speed(qr, n, face))
+        return (0.5 * (self._normal_flux(ql, n, face) + self._normal_flux(qr, n, face))
+                - 0.5 * s * (qr - ql))
 
-    def solve_F_HLL(self, ql, qr, n):
-        fl, fr = self._normal_flux(ql, n), self._normal_flux(qr, n)
+    def solve_F_HLL(self, ql, qr, n, face=None):
+        fl, fr = self._normal_flux(ql, n, face), self._normal_flux(qr, n, face)
         # left / right wave speed estimates
         if hasattr(self.claw, "wave_speeds"):                 # systems: v.n -+ c
             lo_l, hi_l = self.claw.wave_speeds(ql, n)
             lo_r, hi_r = self.claw.wave_speeds(qr, n)
             s1, s2 = np.minimum(lo_l, lo_r), np.maximum(hi_l, hi_r)
         else:
-            s1 = np.minimum(self._signed_speed(ql, n), self._signed_speed(qr, n))
-            s2 = np.maximum(self._signed_speed(ql, n), self._signed_speed(qr, n))
+            s1 = np.minimum(self._signed_speed(ql, n, face), self._signed_speed(qr, n, face))
+            s2 = np.maximum(self._signed_speed(ql, n, face), self._signed_speed(qr, n, face))
         denom = np.where(s2 - s1 == 0.0, 1.0, s2 - s1)
         star = (s2 * fl - s1 * fr + s1 * s2 * (qr - ql)) / denom
         return np.where(s1 >= 0, fl, np.where(s2 <= 0, fr, star))
 
-    def solve_F_Roe(self, ql, qr, n):
+    def solve_F_Roe(self, ql, qr, n, face=None):
         raise NotImplementedError("Roe solver not implemented yet")
 
     def ApplyFluxLimiter(self):
@@ -96,7 +102,8 @@ class RiemannSolver:
             right_face = n[0] > 0
             qminus = np.where(right_face, QR, QL) # minus = interior cell
             qplus = np.where(right_face, QL[:, nb_safe], QR[:, nb_safe]) # plus = neighbor cell
-            flux = self._numerical_flux(qminus, qplus, n)                 # interior (and periodic) faces
+            face = self._face_coeffs(nb_safe)            # same coefficients on both sides of the face
+            flux = self._numerical_flux(qminus, qplus, n, face)           # interior (and periodic) faces
 
             # Viscous flux  -nu dq/dn, two-point gradient across the face.
             # d = distance between the two cell centers along n (V / A per cell).
@@ -108,7 +115,7 @@ class RiemannSolver:
             # boundary faces
             b = ~i
             if b.any():
-                flux = np.where(b, self._normal_flux(Q, n), flux)     # default: outflow
+                flux = np.where(b, self._normal_flux(Q, n, face), flux)     # default: outflow
                 for label, (name, qb) in self.bc.items():
                     m = mesh.boundary_labels[f] == label
                     if m.any():

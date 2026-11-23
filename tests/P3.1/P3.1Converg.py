@@ -1,8 +1,4 @@
-"""T1 order-of-accuracy study (Section 5.2 item 3 / 5.3 item 3).
-
-Run from anywhere:  python tests/P3.1/P3.1Converg.py
-Writes tables and plots to tests/P3.1/convergence/.
-"""
+"""T1 order-of-accuracy study (Section 5.2 item 3)."""
 import sys
 from pathlib import Path
 
