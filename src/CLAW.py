@@ -131,21 +131,31 @@ class LinearAdvectionDiffusion(ScalarCLAW):
         fields["beta"] = np.broadcast_to(self.beta.reshape(self.d, -1), (self.d, self.ncells))
         return fields
 
-    def _beta_n(self, n):
-        """Projected inviscid Jacobian B(u, n) = beta . n (eq. 3); independent of u."""
+    def face_coeffs(self, nb):
+        """Coefficients shared by both sides of the faces (one face per cell, neighbor nb)."""
+        if self.beta.ndim < 2 or self.beta.shape[-1] != self.ncells:
+            return {}
+        return {"beta": 0.5 * (self.beta + self.beta[..., nb])}
+
+    def _beta_n(self, n, beta=None):
+        """Projected inviscid Jacobian B(u, n) = beta . n (eq. 3); independent of u.
+        beta : optional face values (d, ...) overriding the cell-center field."""
         n = np.asarray(n, dtype=float)
-        beta = self.beta.reshape(self.beta.shape + (1,) * (n.ndim - self.beta.ndim))
+        beta = self.beta if beta is None else np.asarray(beta, dtype=float)
+        beta = beta.reshape(beta.shape + (1,) * (n.ndim - beta.ndim))
         return np.sum(beta * n, axis=0)
 
-    def flux_invisc(self, u):
-        """Inviscid flux u beta^T, shape (1, d, ...)  (eq. 9)."""
+    def flux_invisc(self, u, beta=None):
+        """Inviscid flux u beta^T, shape (1, d, ...)  (eq. 9).
+        beta : optional face values (d, ...) overriding the cell-center field."""
         u = np.asarray(u, dtype=float)
-        beta = self.beta.reshape(self.beta.shape + (1,) * (u.ndim - self.beta.ndim))[None]
+        beta = self.beta if beta is None else np.asarray(beta, dtype=float)
+        beta = beta.reshape(beta.shape + (1,) * (u.ndim - beta.ndim))[None]
         return u[:, None] * beta
 
-    def max_wave_speed(self, n, u=None):
+    def max_wave_speed(self, n, u=None, beta=None):
         """Largest eigenvalue magnitude of B(u, n) = beta . n."""
-        return np.abs(self._beta_n(n))
+        return np.abs(self._beta_n(n, beta))
 
     def q_boundary(self, u, n, bc, qb=None):
         """Boundary state q^d(u, n)  (eq. 11)."""
