@@ -1,10 +1,11 @@
 import numpy as np
+import Reconstruct
 
 # TODO (not now): Flux limiter / higher-order reconstruction
 
 
 class RiemannSolver:
-    def __init__(self, claw, type: str = "rusanov", bc: dict | None = None):
+    def __init__(self, claw, type: str = "rusanov", bc: dict | None = None, p=1):
         self.claw = claw
         self.mesh = claw.mesh
         self.bc = bc or {}
@@ -18,6 +19,11 @@ class RiemannSolver:
         if self.type not in solvers:
             raise ValueError(f"Unknown Riemann solver '{type}'. Choose from {sorted(solvers)}")
         self._numerical_flux = solvers[self.type]
+        self.p = p
+        if p not in (1, 2):
+            raise ValueError("Reconstruction order p must be 1 or 2 (piecewise constant or linear).")
+
+        
 
     # ----------------------------------------------------------------
     # Helpers
@@ -96,6 +102,10 @@ class RiemannSolver:
         # full-gradient viscous flux (Navier-Stokes): corrected face gradients from cell gradients
         full_visc = getattr(claw, "full_viscous", False) and claw.mu > 0.0
         G = self._cell_gradients(Q) if full_visc else None
+        
+        x = mesh.cell_centers[0] # cell-centered coordintes
+        dx = mesh.cell_widths[0] # cell widths (dx)
+        QL, QR = Reconstruct.reconstruct(Q, dx, p=self.p)  # left and right face valu
         for f in range(mesh.nfaces):
             nb = mesh.neighbor_cell[f]
             n = mesh.face_normals[:, f]                   # (d, ncells)
@@ -104,24 +114,17 @@ class RiemannSolver:
             # coefficients like beta(x), nu(x) line up with n), then selected by mask.
             i = nb >= 0
             nb_safe = np.where(i, nb, np.arange(mesh.ncells))
-            qr = Q[:, nb_safe]
-            flux = self._numerical_flux(Q, qr, n)                 # interior (and periodic) faces
+            right_face = n[0] > 0
+            qminus = np.where(right_face, QR, QL) # minus = interior cell
+            qplus = np.where(right_face, QL[:, nb_safe], QR[:, nb_safe]) # plus = neighbor cell
+            flux = self._numerical_flux(qminus, qplus, n)                 # interior (and periodic) faces
 
             # Viscous flux  -nu dq/dn, two-point gradient across the face.
             # d = distance between the two cell centers along n (V / A per cell).
             hl = mesh.cell_volumes / mesh.face_areas[f]
             hr = hl[nb_safe]
             nu = self._nu(nb_safe)
-            if full_visc:
-                # g = average of the cell gradients, with the normal component replaced by the
-                # two-point difference across the face
-                gavg = 0.5 * (G + G[:, :, nb_safe])
-                corr = (qr - Q) / (0.5 * (hl + hr)) - np.einsum("mdk,dk->mk", gavg, n)
-                g_face = gavg + corr[:, None, :] * n[None]
-                fv = claw.flux_visc(0.5 * (Q + qr), g_face)
-                flux = flux - np.einsum("mdk,dk->mk", fv, n)
-            else:
-                flux = flux - nu * (qr - Q) / (0.5 * (hl + hr))
+            flux = flux - nu * (qr - Q) / (0.5 * (hl + hr))
 
             # boundary faces
             b = ~i
