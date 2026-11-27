@@ -8,13 +8,13 @@ from mesh import build_uniform_cartesian_mesh
 from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper
 
-RE = 100.0                    
+RE = 1000.0                    
 GAMMA, PR = 1.4, 0.72
 RHO_INF, P_INF = 1.0, 1.0 / GAMMA
 V_LID = 0.1
 END_TIME = 60.0
 CFL = 0.4
-N = 49                          
+N = 50         
 
 mesh = build_uniform_cartesian_mesh([0.0, 0.0], [1.0, 1.0], [N, N])
 claw = NavierStokes(mesh, gamma=GAMMA, mu=RHO_INF * V_LID * 1.0 / RE, Pr=PR)

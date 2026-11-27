@@ -99,6 +99,7 @@ class RiemannSolver:
     def solve_F(self, Q):
         mesh, claw = self.mesh, self.claw
         rhs = np.zeros_like(Q)
+        
         # full-gradient viscous flux (Navier-Stokes): corrected face gradients from cell gradients
         full_visc = getattr(claw, "full_viscous", False) and claw.mu > 0.0
         G = self._cell_gradients(Q) if full_visc else None
@@ -124,7 +125,17 @@ class RiemannSolver:
             hl = mesh.cell_volumes / mesh.face_areas[f]
             hr = hl[nb_safe]
             nu = self._nu(nb_safe)
-            flux = flux - nu * (qr - Q) / (0.5 * (hl + hr))
+            qr = Q[:, nb_safe]                                    # neighbor cell-center state
+            if full_visc:
+                # g = average of the cell gradients, with the normal component replaced by the
+                # two-point difference across the face
+                gavg = 0.5 * (G + G[:, :, nb_safe])
+                corr = (qr - Q) / (0.5 * (hl + hr)) - np.einsum("mdk,dk->mk", gavg, n)
+                g_face = gavg + corr[:, None, :] * n[None]
+                fv = claw.flux_visc(0.5 * (Q + qr), g_face)
+                flux = flux - np.einsum("mdk,dk->mk", fv, n)
+            else:
+                flux = flux - nu * (qr - Q) / (0.5 * (hl + hr))
 
             # boundary faces
             b = ~i
