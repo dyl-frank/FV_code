@@ -405,3 +405,221 @@ class ShallowWater(MultiVariateCLAW):
             return flux
         state = self._prescribed(qb, u) if bc == "in" else u
         return np.einsum("mdk,dk->mk", self.flux_invisc(state), n)
+
+
+class NavierStokes(MultiVariateCLAW):
+    """Compressible Navier-Stokes / Euler equations of an ideal gas (section 2.4).
+
+        rho_t + d_j(rho v_j) = 0
+        (rho v_i)_t + d_j(rho v_i v_j + P delta_ij) = d_j(varpi_ij)
+        (rho E)_t + d_j((rho E + P) v_j) = d_j(varpi_ij v_i - pi_j)
+
+    with the shear stress and heat flux
+        varpi_ij = mu (d_j v_i + d_i v_j - 2/3 d_k v_k delta_ij),   pi_j = -gamma mu / Pr d_j e
+        d_j e    = 1/rho [ d_j(rho E) - v . d_j(rho v) - (E - |v|^2) d_j rho ]
+    and the ideal gas relations P = (gamma - 1)(rho E - rho |v|^2 / 2), c^2 = gamma P / rho,
+    H = (rho E + P) / rho, T = P / (rho R). mu = 0 gives the Euler equations.
+
+    q = [rho, rho v_1, ..., rho v_d, rho E]          (m = d + 2)
+    f_invisc(u) = [ rho v^T ; rho v v^T + P I ; rho H v^T ]
+    f_visc(u, g) = [ 0 ; varpi ; v^T varpi - pi^T ]  (g = grad q, shape (m, d, ...))
+    Wave speeds: v.n - c, v.n, v.n + c.
+
+    gamma, mu, Pr : ratio of specific heats, dynamic viscosity (constant), Prandtl number.
+    R             : specific gas constant (only used to report the temperature).
+
+    Boundary conditions (BCS), qb is a 1D array of the prescribed primitive data:
+        "supin"     qb = [rho, v_1..v_d, P]   all prescribed
+        "supout"    (qb unused)               free outflow
+        "subin"     qb = [rho, v_1..v_d]      density, velocity prescribed (adiabatic if mu > 0)
+        "subout"    qb = [P]                  pressure prescribed (zero viscous stress if mu > 0)
+        "slipwall"  (qb unused)               v.n = 0, zero tangential stress and heat flux
+        "stickwall" qb = [v_1..v_d] (default 0)   wall velocity, adiabatic
+    "subin" and "slipwall" are the same functions for Euler (mu = 0) and Navier-Stokes.
+    """
+    BCS = ("supin", "supout", "subin", "subout", "slipwall", "stickwall")
+    RHO_MIN = 1e-12
+    full_viscous = True        # the solver passes the full (m, d) face gradient to flux_visc
+
+    def __init__(self, mesh, gamma=1.4, mu=0.0, Pr=0.72, R=1.0):
+        super().__init__(mesh, n_vars=mesh.dim + 2)
+        self.var_names = ["rho"] + [f"rho_v{i + 1}" for i in range(self.d)] + ["rhoE"]
+        self.gamma, self.mu, self.Pr, self.R = gamma, mu, Pr, R
+        self.nu = 0.0                              # scalar-diffusion hook of the solver is unused here
+
+    # ---------------- state conversion ----------------
+    def _field(self, f, lead=()):
+        """Evaluate f (function of the cell centers, array or constant) as shape lead + (ncells,)."""
+        val = self.eval_at_cell_centers(f) if callable(f) else np.asarray(f, dtype=float)
+        if lead and val.ndim == 1 and val.shape[0] == lead[0] and val.shape[0] != self.ncells:
+            val = val[:, None]                                   # constant vector (d,)
+        return np.broadcast_to(val.reshape(lead + (-1,)) if val.ndim == len(lead) + 1 else val,
+                               lead + (self.ncells,)).copy()
+
+    def to_conservative(self, rho, v, P):
+        """Psi: primitive (rho (k,), v (d, k), P (k,)) -> conservative (d + 2, k)."""
+        rho, v, P = (np.asarray(a, dtype=float) for a in (rho, v, P))
+        rhoE = P / (self.gamma - 1.0) + 0.5 * rho * np.sum(v * v, axis=0)
+        return np.vstack([rho[None], rho * v, rhoE[None]])
+
+    def set_state(self, rho, v, P):
+        """Set q from primitive variables rho, v (d, ncells or (d,)), P; each a function of the
+        cell center coordinates, an array or a constant."""
+        self.set_initial_condition(self.to_conservative(self._field(rho),
+                                                        self._field(v, (self.d,)),
+                                                        self._field(P)))
+
+    def _prim(self, u):
+        """rho, momentum (d, k), velocity (d, k), pressure (k,)."""
+        u = np.asarray(u, dtype=float)
+        rho, mom, rhoE = u[0], u[1:-1], u[-1]
+        v = mom / np.maximum(rho, self.RHO_MIN)[None]
+        P = (self.gamma - 1.0) * (rhoE - 0.5 * np.sum(mom * v, axis=0))
+        return rho, mom, v, P
+
+    def _sound_speed(self, rho, P):
+        return np.sqrt(np.maximum(self.gamma * P / np.maximum(rho, self.RHO_MIN), 0.0))
+
+    def output_fields(self, Q, F=None):
+        rho, mom, v, P = self._prim(Q)
+        c = self._sound_speed(rho, P)
+        speed = np.linalg.norm(v, axis=0)
+        fields = {"rho": rho, "v": v, "P": P, "T": P / (np.maximum(rho, self.RHO_MIN) * self.R),
+                  "speed": speed, "mach": speed / np.maximum(c, self.RHO_MIN),
+                  "E": Q[-1] / np.maximum(rho, self.RHO_MIN)}
+        fields.update({k: val for k, val in super().output_fields(Q, F).items() if k != "rho"})
+        return fields
+
+    # ---------------- inviscid part ----------------
+    def flux_invisc(self, u):
+        """Inviscid flux, shape (d + 2, d, ...)."""
+        rho, mom, v, P = self._prim(u)
+        flux = np.zeros((self.n_vars, self.d) + rho.shape)
+        flux[0] = mom
+        for i in range(self.d):
+            flux[1 + i] = mom[i] * v
+            flux[1 + i, i] += P
+        flux[-1] = (np.asarray(u)[-1] + P) * v
+        return flux
+
+    def wave_speeds(self, u, n):
+        """(lowest, highest) wave speed along n: v.n -+ c."""
+        rho, mom, v, P = self._prim(u)
+        vn, c = np.sum(v * n, axis=0), self._sound_speed(rho, P)
+        return vn - c, vn + c
+
+    def max_wave_speed(self, n, u):
+        lo, hi = self.wave_speeds(u, n)
+        return np.maximum(np.abs(lo), np.abs(hi))
+
+    def effective_viscosity(self, u):
+        """nu_eff = max(4/3, gamma/Pr) mu / rho (used by the time step restriction)."""
+        return max(4.0 / 3.0, self.gamma / self.Pr) * self.mu / np.maximum(u[0], self.RHO_MIN)
+
+    # ---------------- viscous part ----------------
+    def _stress_heat(self, u, g):
+        """varpi (d, d, ...) and pi (d, ...) from the state and its gradient g (m, d, ...)."""
+        g = np.asarray(g, dtype=float)
+        rho, mom, v, P = self._prim(u)
+        rho_s = np.maximum(rho, self.RHO_MIN)
+        E = np.asarray(u)[-1] / rho_s
+        # v_grad[i, j] = d_j v_i = ((rho v_i)_,j - v_i rho_,j) / rho
+        v_grad = (g[1:-1] - v[:, None] * g[0][None]) / rho_s
+        div = sum(v_grad[k, k] for k in range(self.d))
+        varpi = self.mu * (v_grad + np.swapaxes(v_grad, 0, 1))
+        for k in range(self.d):
+            varpi[k, k] -= self.mu * 2.0 / 3.0 * div
+        e_grad = (g[-1] - np.einsum("i...,ij...->j...", v, g[1:-1])
+                  - (E - np.sum(v * v, axis=0))[None] * g[0]) / rho_s
+        return varpi, -self.gamma * self.mu / self.Pr * e_grad
+
+    def flux_visc(self, u, g):
+        """Viscous flux [0; varpi; v^T varpi - pi^T], shape (d + 2, d, ...)."""
+        u = np.asarray(u, dtype=float)
+        _, _, v, _ = self._prim(u)
+        varpi, pi = self._stress_heat(u, g)
+        flux = np.zeros((self.n_vars, self.d) + u.shape[1:])
+        if self.mu == 0.0:
+            return flux
+        flux[1:-1] = varpi
+        flux[-1] = np.einsum("i...,ij...->j...", v, varpi) - pi
+        return flux
+
+    def _visc_normal(self, kind, u, g, n):
+        """Normal viscous flux (d + 2, ...) at a boundary, eq. (44): "adia", "out" or "sym"."""
+        out = np.zeros_like(np.asarray(u, dtype=float))
+        if self.mu == 0.0:
+            return out
+        varpi, pi = self._stress_heat(u, g)
+        _, _, v, _ = self._prim(u)
+        vn = np.einsum("ij...,j...->i...", varpi, n)                  # varpi n
+        if kind == "adia":
+            out[1:-1] = vn
+            out[-1] = np.sum(v * vn, axis=0)
+        elif kind == "out":
+            out[-1] = -np.sum(pi * n, axis=0)
+        else:                                                         # sym: (n^T varpi n) n
+            out[1:-1] = np.sum(vn * n, axis=0) * n
+        return out
+
+    # ---------------- numerical flux used inside boundary functions ----------------
+    def _normal_flux(self, u, n):
+        return np.einsum("mdk,dk->mk", self.flux_invisc(u), n)
+
+    def _hll(self, ul, ur, n):
+        fl, fr = self._normal_flux(ul, n), self._normal_flux(ur, n)
+        lo_l, hi_l = self.wave_speeds(ul, n)
+        lo_r, hi_r = self.wave_speeds(ur, n)
+        s1, s2 = np.minimum(lo_l, lo_r), np.maximum(hi_l, hi_r)
+        star = (s2 * fl - s1 * fr + s1 * s2 * (ur - ul)) / np.where(s2 - s1 == 0.0, 1.0, s2 - s1)
+        return np.where(s1 >= 0, fl, np.where(s2 <= 0, fr, star))
+
+    # ---------------- boundary conditions ----------------
+    def _qb(self, qb, u, size):
+        """Prescribed data as an array broadcast to (size, k)."""
+        qb = np.asarray(0.0 if qb is None else qb, dtype=float)
+        if qb.ndim < 2:
+            qb = qb.reshape(-1, 1)
+        return np.broadcast_to(qb, (size, u.shape[1]))
+
+    def q_boundary(self, u, n, bc, qb=None):
+        """Boundary state q^B(u, n), eqs. (41), (43)."""
+        self._check_bc(bc)
+        u = np.asarray(u, dtype=float)
+        rho, mom, v, P = self._prim(u)
+        d = self.d
+        if bc == "supin":
+            p = self._qb(qb, u, d + 2)
+            return self.to_conservative(p[0], p[1:1 + d], p[1 + d])
+        if bc == "subin":
+            p = self._qb(qb, u, d + 1)
+            return self.to_conservative(p[0], p[1:1 + d], P)
+        if bc == "subout":
+            return self.to_conservative(rho, v, self._qb(qb, u, 1)[0])
+        if bc == "slipwall":
+            return self.to_conservative(rho, v - np.sum(v * n, axis=0) * n, P)
+        if bc == "stickwall":
+            vw = self._qb(np.zeros(d) if qb is None else qb, u, d)
+            return self.to_conservative(rho, vw, P)
+        return u.copy()                                              # supout
+
+    def f_boundary(self, u, g, n, bc, qb=None, gb=None):
+        """Boundary flux-normal f^B(u, g, n), eqs. (41), (43), shape (d + 2, ...). g is the
+        gradient built from q^B (see RiemannSolver)."""
+        self._check_bc(bc)
+        u = np.asarray(u, dtype=float)
+        q_b = self.q_boundary(u, n, bc, qb)
+        if bc == "supin":
+            return self._normal_flux(q_b, n)
+        if bc == "supout":
+            return self._normal_flux(u, n)
+        if bc == "subin":
+            return self._hll(u, q_b, n) - self._visc_normal("adia", q_b, g, n)
+        if bc == "subout":
+            return self._hll(u, q_b, n) - self._visc_normal("out", q_b, g, n)
+        if bc == "slipwall":
+            rho, mom, v, P = self._prim(u)
+            flux = np.zeros_like(u)
+            flux[1:-1] = P * n
+            return flux - self._visc_normal("sym", q_b, g, n)
+        return self._normal_flux(q_b, n) - self._visc_normal("adia", q_b, g, n)   # stickwall
