@@ -1,7 +1,0 @@
-<?xml version="1.0"?>
-<VTKFile type="Collection" version="0.1">
-<Collection>
-<DataSet timestep="0" file="solution_0000.vtu"/>
-<DataSet timestep="1" file="solution_0001.vtu"/>
-</Collection>
-</VTKFile>
