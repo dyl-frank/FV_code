@@ -4,7 +4,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from CLAW import Euler          # NOTE: Euler class not implemented in src/CLAW.py yet
+from CLAW import Euler
 from mesh import build_cartesian_mesh, build_unstructured_mesh
 from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper

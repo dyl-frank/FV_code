@@ -623,3 +623,39 @@ class NavierStokes(MultiVariateCLAW):
             flux[1:-1] = P * n
             return flux - self._visc_normal("sym", q_b, g, n)
         return self._normal_flux(q_b, n) - self._visc_normal("adia", q_b, g, n)   # stickwall
+
+
+class Euler(NavierStokes):
+    """Compressible Euler equations of an ideal gas: Navier-Stokes with mu = 0.
+
+    Same state q = [rho, rho v_1, ..., rho v_d, rho E] and boundary conditions as NavierStokes;
+    boundary data may also be given in the nested form (rho_b, v_b, P_b), with v_b a scalar or
+    a sequence (e.g. (rho, [v1, v2], P)). "supin" uses all of it; "subin" uses rho_b and v_b
+    only (the pressure comes from the interior); "subout" accepts (P_b,) or the nested form.
+    """
+
+    def __init__(self, mesh, gamma=1.4, R=1.0):
+        super().__init__(mesh, gamma=gamma, mu=0.0, Pr=1.0, R=R)
+
+    @staticmethod
+    def _flatten(qb):
+        if qb is None:
+            return None
+        if isinstance(qb, (int, float, np.number)):
+            return np.array([float(qb)])
+        parts = [np.ravel(np.asarray(p, dtype=float)) for p in qb] if not isinstance(qb, np.ndarray) \
+            else [np.ravel(qb.astype(float))]
+        return np.concatenate(parts) if parts else None
+
+    def q_boundary(self, u, n, bc, qb=None):
+        qb = self._flatten(qb)
+        d = self.d
+        if qb is not None and qb.size == d + 2:
+            if bc == "subin":
+                qb = qb[:d + 1]                  # density and velocity only
+            elif bc == "subout":
+                qb = qb[-1:]                     # pressure only
+        return super().q_boundary(u, n, bc, qb)
+
+    def f_boundary(self, u, g, n, bc, qb=None, gb=None):
+        return super().f_boundary(u, g, n, bc, qb=self._flatten(qb), gb=gb)

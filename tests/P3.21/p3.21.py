@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "base" / "mesh_generation"))
-from CLAW import Euler          # NOTE: Euler class not implemented in src/CLAW.py yet
+from CLAW import Euler
 from convert_cfdedu_mesh import read_cfdedu_simplex_mesh
 from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper
