@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "src"))
 from CLAW import ShallowWater
 from mesh import build_1d_cartesian_mesh
 from RiemannSolvers import RiemannSolver
@@ -35,14 +35,24 @@ def grad_h(xc):
     return g
 
 claw = ShallowWater(mesh, grav=9.812)
-solver = RiemannSolver(claw, type="hll", bc={k: ("wall", None) for k in (1, 2)})
+solver = RiemannSolver(claw, type="hll", bc={k: ("wall", None) for k in (1, 2)}, p=2, slope_method="minmod")
 
 claw.set_state(eta0, h, 0.0, grad_h=grad_h)
 
 timestepper = TimeStepper(claw, solver, type="rk4", cfl=CFL)
 
-timestepper.run(T_end=END_TIME,
-                output_dir=Path("./output"), 
-                output_every=0)
+timestepper.run(
+    T_end=END_TIME,
+    output_dir=Path("./output"),
+    output_every=0,
+    output_times=[
+        0.25 * END_TIME,
+        0.5 * END_TIME,
+        0.75 * END_TIME,
+        END_TIME,
+    ],
+)
+
+
 
 
