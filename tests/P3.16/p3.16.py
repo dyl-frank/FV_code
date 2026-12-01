@@ -4,7 +4,7 @@ import numpy as np
 import matplotlib.pyplot as plt
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from CLAW import Euler          # NOTE: Euler class not implemented in src/CLAW.py yet
+from CLAW import Euler
 from mesh import build_uniform_cartesian_mesh
 from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper
@@ -64,5 +64,5 @@ timestepper = TimeStepper(claw, solver, type="rk4", cfl=CFL)
 
 timestepper.run(T_end=END_TIME,
                 output_dir=Path("./output"),
-                output_every=0,
+                output_every=10,
                 output_times=[0.5 * END_TIME, END_TIME])

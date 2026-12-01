@@ -1,0 +1,8 @@
+# blank = not reported in the source consulted
+solution,strike_deg,dip_deg,rake_deg,M0_Nm,Mw,length_km,width_km,slip_m,centroid_depth_km,source
+GlobalCMT,203,10,88,5.3e22,9.1,,,,,Nettles et al. 2011 EPS
+Wphase_Duputel,196,12,85,,9.0,,,,19.5,wphase.unistra.fr/events/tohoku_oki_2011
+Wphase_NEIC,195,14,87,3.85e22,,,,,,Hayes et al. 2011 EPS 63:529 (rapid source characterization)
+Wphase_Ammon,202,12.9,92.5,3.9e22,9.0,,,,,Ammon et al. 2011 EPS (eps.2011.05.015)
+GSI_north,,,,,8.8,180,,25,,gsi.go.jp/cais/topic110422-index-e.html (W 90-130 km for the model)
+GSI_south,,,,,8.2,180,,6,,gsi.go.jp/cais/topic110422-index-e.html
