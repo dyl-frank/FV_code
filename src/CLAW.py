@@ -659,3 +659,58 @@ class Euler(NavierStokes):
 
     def f_boundary(self, u, g, n, bc, qb=None, gb=None):
         return super().f_boundary(u, g, n, bc, qb=self._flatten(qb), gb=gb)
+
+
+class QuasiOneDEuler(Euler):
+    """Quasi-one-dimensional Euler equations through an area variation A(x) (section 2.5).
+
+    q = [A rho, A rho v, A rho E]                (m = 3)
+    f_invisc(u) = A [rho v ; rho v^2 + P ; rho H v]
+    s = [0 ; P dA/dx ; 0]                        (right-hand side of eq. 45)
+
+    The Euler flux is homogeneous of degree one in q, so flux, wave speeds and the "pressure"
+    returned by _prim (which is A P) are inherited from Euler applied to q directly.
+
+    area, dadx : A(x) and dA/dx, functions of x or arrays (ncells,).
+
+    Boundary conditions (BCS), qb in primitive variables (rho_b, v_b, P_b):
+        "subin"   density and pressure prescribed, velocity from the interior
+        "subout"  pressure prescribed
+    """
+    BCS = ("subin", "subout")
+
+    def __init__(self, mesh, area, dAdx, gamma=1.4, R=1.0):
+        super().__init__(mesh, gamma=gamma, R=R)
+        if self.d != 1:
+            raise ValueError("quasi-1D Euler is one-dimensional (mesh.dim must be 1)")
+        self.var_names = ["A_rho", "A_rho_v", "A_rhoE"]
+        self.A = np.array(self._field(area))
+        self.dAdx = np.array(self._field(dAdx))
+
+    def source(self, u, g=None):
+        """s = [0, P dA/dx, 0], with P = (A P) / A."""
+        u = np.asarray(u, dtype=float)
+        s = np.zeros_like(u)
+        s[1] = self._prim(u)[3] * self.dAdx / self.A
+        return s
+
+    def q_boundary(self, u, n, bc, qb=None):
+        """Boundary state q^B(u, n), eq. (47)."""
+        self._check_bc(bc)
+        u = np.asarray(u, dtype=float)
+        rho_b, _, P_b = self._qb(self._flatten(qb), u, 3)
+        rho, mom, v, AP = self._prim(u)                   # rho and AP carry the factor A
+        if bc == "subin":
+            return self.A * self.to_conservative(rho_b, v, P_b)
+        return self.to_conservative(rho, v, self.A * P_b)             # subout
+
+    def f_boundary(self, u, g, n, bc, qb=None, gb=None):
+        """f^B = numerical flux between u and q^B(u, n), eq. (47)."""
+        return self._hll(np.asarray(u, dtype=float), self.q_boundary(u, n, bc, qb), n)
+
+    def output_fields(self, Q, F=None):
+        fields = super().output_fields(Q / self.A, None)
+        fields = {k: v for k, v in fields.items() if k not in self.var_names + ["rho_v1", "rhoE"]}
+        fields["A"] = self.A
+        fields.update(CLAW.output_fields(self, Q, F))
+        return fields
