@@ -7,3 +7,15 @@ Claude Sonnet 5.5 (medium):
     \item Debugging help on the test scripts: for example the analytic solution on a periodic domain was not wrapped back into the domain, the viscous term was missing from the solver.
     \item Verification by the assistant was limited to comparison against exact solutions (advection, diffusion decay, steady boundary layer), mass conservation, and agreement between the NumPy and numba paths. The authors are responsible for reviewing and validating all AI-written code.
 \end{itemize}
+
+\paragraph{Section 5.2 (Part 2).} Claude Sonnet 5.5, used through Claude Code, did the
+following at the authors' request.
+\begin{itemize}
+    \item \path{src/CLAW.py}: added the \texttt{QuasiOneDEuler} class used for T13.
+    \item \path{src/eigen.py}: wrote the shallow water and Euler Jacobians and eigenvectors, used only by the tests.
+    \item \path{tests/Part2_tests/test_part2.py}: wrote the unit and regression tests, including the stored regression values, and performed the bug-injection demonstration on temporary copies of the source.
+    \item \path{post_processing_utilities/part2/}: wrote the scripts that define and run the cases (including local pseudo-time stepping and the stretched mesh for T13), compute the exact nozzle solution, and generate the figures and tables.
+    \item \path{t16_fine.py} and \path{ts2_fine.py}, in the same folder: produced the finest T16, T5, T11 and T12 grids with compiled (numba) code.
+    \item \path{docs/final_report/sections/part2.tex} and \path{docs/final_report/main.tex}: wrote the text of Section 5.2, including the method proposal, the stability argument and the discussion of the results, and the document preamble.
+    \item Verification by the assistant: all 16 tests pass; the compiled code was compared with the NumPy solver on coarser grids (T5, T11, T12 and T16; relative or absolute differences below $10^{-14}$) before the finer grids were run; and the LaTeX was checked with a draft-mode compilation. The tests and the checks were written by the same assistant as the code, so they are not an independent review.
+\end{itemize}
