@@ -20,6 +20,10 @@ for i in range(1000):
 `python check_priors.py path/to/tohoku2011-paper1/sources` repeats the checks below.
 Needs NumPy only.
 
+`python plot_priors.py` writes diagnostic plots (PNG) to `./figures`.
+`python makefigs.py . figures` rebuilds the compact `priors.pdf` and `uplift.pdf`.
+Both plotting scripts also need Matplotlib.
+
 ## Priors, 'tohoku' mode
 
 DATA = fitted to or bounded by published values. CHOICE = my judgement; vary it.

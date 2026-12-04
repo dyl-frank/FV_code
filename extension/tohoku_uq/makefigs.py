@@ -1,4 +1,4 @@
-"""Compact figures for the 2-page section. usage: python make_figs.py PATH_TO_tohoku_uq OUTDIR"""
+"""Compact figures for the 2-page section. usage: python makefigs.py PATH_TO_tohoku_uq OUTDIR"""
 import sys, os
 sys.path.insert(0, sys.argv[1]); out = sys.argv[2]
 import numpy as np, matplotlib.pyplot as plt

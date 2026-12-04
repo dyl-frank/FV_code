@@ -1,4 +1,4 @@
-"""okada_uz exactly as supplied by you (comments trimmed)."""
+"""Okada (1985) vertical displacement, shared by tsunami/tsunami.py and the tohoku_uq scripts."""
 import numpy as np
 
 
