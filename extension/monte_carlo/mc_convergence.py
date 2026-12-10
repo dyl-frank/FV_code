@@ -52,15 +52,14 @@ def ks_to_full(x, Ns, order):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--results", default=str(C.paths.MC_RESULTS))
-    ap.add_argument("--out", default=str(C.paths.MC_FIGURES / "convergence"))
+    C.run_args(ap, "convergence")
     ap.add_argument("--qoi", nargs="+", default=list(QOIS), choices=list(QOIS))
     ap.add_argument("--all-gauges", action="store_true")
     ap.add_argument("--no-deterministic", action="store_true", help="count the deterministic run as 'has data' or not")
     ap.add_argument("--boot", type=int, default=200, help="bootstrap / subset repetitions")
     ap.add_argument("--perms", type=int, default=30, help="random reorderings for the envelope")
     ap.add_argument("--seed", type=int, default=0)
-    a = ap.parse_args()
+    a = C.resolve_run(ap.parse_args())
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt

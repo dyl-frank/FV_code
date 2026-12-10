@@ -20,6 +20,22 @@ PARAMS = ["potency", "length", "width", "slip", "strike", "dip", "rake", "depth"
 SOBOL_INPUTS = ["potency", "length", "width", "strike", "dip", "rake", "top_depth", "along", "cross"]
 
 
+def run_args(ap, sub):
+    """--order, --res, --results, --out for an analysis script. resolve_run() fills in the defaults:
+    results = MC-RESULTS.ORDER.<order>.RES.<res>, out = figures/<results folder name>/<sub>."""
+    ap.add_argument("--order", type=int, choices=[1, 2], default=1, help="spatial order of the run to analyse")
+    ap.add_argument("--res", type=int, default=3, help="grid resolution (arc-minutes) of the run to analyse")
+    ap.add_argument("--results", default=None, help="results folder (default: from --order and --res)")
+    ap.add_argument("--out", default=None, help=f"figure folder (default: figures/<results name>/{sub})")
+    ap.set_defaults(_sub=sub)
+
+
+def resolve_run(a):
+    a.results = str(a.results or paths.mc_results(a.order, a.res))
+    a.out = str(a.out or paths.figures_for(a.results) / a._sub)
+    return a
+
+
 def save(fig, path):
     import matplotlib.pyplot as plt
     path = Path(path)
@@ -30,8 +46,23 @@ def save(fig, path):
     plt.close(fig)
 
 
-def load_results(res):
+def load_results(res, max_records=None):
+    """R (QoI arrays, successful samples only), s (source parameters), gauge names, t_grid, cfg.
+    res: a results folder or its common file mc_samples.bin; folders of older runs
+    (one sample_*.npz per sample) are still read."""
+    import mc_store
     res = Path(res)
+    common = res if res.is_file() else res / mc_store.FILENAME
+    if common.exists():
+        h, rec = mc_store.read(common, max_records)
+        ok = rec["ok"] == 1
+        if not ok.any():
+            sys.exit(f"no successful samples in {common} ({len(rec)} failed)")
+        cfg = dict(h["config"], n_failed=int((~ok).sum()))
+        rec = rec[ok]
+        R = {k: np.ascontiguousarray(rec[k]) for k in mc_store.QOIS}
+        s = {k: np.ascontiguousarray(rec[k]) for k in h["params"]}
+        return R, s, list(h["names"]), np.array(h["t_grid"]), cfg
     files = sorted(res.glob("sample_*.npz"))
     if not files:
         sys.exit(f"no sample_*.npz in {res}")
@@ -80,10 +111,10 @@ def select_gauges(R, names, keep):
     return [names[j] for j in idx]
 
 
-def load_all(results, all_gauges=False, no_deterministic=False, verbose=True):
+def load_all(results, all_gauges=False, no_deterministic=False, verbose=True, max_records=None):
     """Everything the analysis scripts need. Unless all_gauges, keeps only gauges that have an
     observed or deterministic-run record."""
-    R, s, names, tg, cfg = load_results(results)
+    R, s, names, tg, cfg = load_results(results, max_records)
     obs = load_observed(names, tg[-1])
     det = {} if no_deterministic else load_run(names)
     if not all_gauges:

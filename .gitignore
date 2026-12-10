@@ -226,6 +226,7 @@ __marimo__/
 *meeting_notes
 
 # Outputs
+*.bin
 *.npz
 *.npy
 *.vtk
@@ -238,3 +239,9 @@ __marimo__/
 extension/tsunami/output_tsunami/
 extension/monte_carlo/results/
 extension/monte_carlo/figures/
+# cluster job logs (qsub -j y) and PCE outputs
+*.o[0-9]*
+extension/pce/results/
+extension/pce/figures/
+extension/monte_carlo/MC-RESULTS.*/
+extension/pce/PCE-RESULTS.*/
