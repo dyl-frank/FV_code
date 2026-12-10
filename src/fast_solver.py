@@ -34,11 +34,18 @@ the 2011 tsunami case gives bit-identical results before and after (3.75x faster
 kinds and fluxes (with and without viscosity, 1D and 2D) still match NumPy to ~1e-15 for the
 right-hand side and one RK4 step; the Part 2 tests pass.
 
+Second-order addition (same assistant, Dec 2026, at the author's request): p=2 (piecewise linear,
+minmod-limited, Cartesian meshes) in the numba path: slope_kernel computes the slopes, the flux
+kernels take face values q_c + (h/2) sig.n (24 compiled variants now: order is a fourth constant).
+FastRiemannSolver.recon_ref optionally reconstructs Q - ref instead of Q (used by the tsunami
+model to limit the perturbation of the lake at rest, which keeps that state exact). Checks: see
+the repository's tests for this addition (numba p=2 vs RiemannSolver p=2 on periodic meshes).
+
 Import this module and swap the two classes in.
 
     from fast_solver import FastRiemannSolver, FastTimeStepper
 
-    solver = FastRiemannSolver(claw, type="rusanov", bc={...})   # same arguments as RiemannSolver
+    solver = FastRiemannSolver(claw, type="rusanov", bc={...}, p=1)   # same arguments as RiemannSolver
     stepper = FastTimeStepper(claw, solver, type="rk4", cfl=0.4) # same arguments as TimeStepper
 
 Unsupported claws / fluxes (e.g. "roe") fall back to the NumPy implementation automatically.
@@ -161,9 +168,12 @@ def _boundary_flux(kind, code, q, n, bn, nu, hl, qb, d, flux):
 
 
 @njit(inline="always", fastmath=True)
-def _rhs_body(Q, nb, normals, areas, vols, nu, beta, kind, scheme, viscous, bc_code, bc_val, nchunk):
-    """Body of rhs_kernel. Inlined into one wrapper per (kind, scheme, viscous) below, where those
-    three are constants, so the compiled code has no branches for the other cases."""
+def _rhs_body(Q, nb, normals, areas, vols, nu, beta, kind, scheme, viscous, bc_code, bc_val, nchunk,
+              order2, sig):
+    """Body of rhs_kernel. Inlined into one wrapper per (kind, scheme, viscous, order2) below, where
+    those four are constants, so the compiled code has no branches for the other cases.
+    order2: second-order (piecewise linear) face values q_c + (h/2) sig_c . n from the slopes
+    sig (d, m, ncells) of slope_kernel; the viscous flux and boundary faces keep the cell values."""
     m, ncells = Q.shape
     d = normals.shape[0]
     nfaces = nb.shape[0]
@@ -191,8 +201,19 @@ def _rhs_body(Q, nb, normals, areas, vols, nu, beta, kind, scheme, viscous, bc_c
                 hl = vols[c] / areas[f, c]
                 j = nb[f, c]
                 if j >= 0:
-                    for v in range(m):
-                        qr[v] = Q[v, j]
+                    if order2:                                       # face values of both cells
+                        hr2 = 0.5 * vols[j] / areas[f, j]
+                        for v in range(m):
+                            sl = 0.0
+                            sr = 0.0
+                            for k in range(d):
+                                sl += sig[k, v, c] * n[k]
+                                sr += sig[k, v, j] * n[k]
+                            ql[v] = Q[v, c] + 0.5 * hl * sl
+                            qr[v] = Q[v, j] - hr2 * sr
+                    else:
+                        for v in range(m):
+                            qr[v] = Q[v, j]
                     _phys_flux(kind, ql, n, bn, d, fl)
                     _phys_flux(kind, qr, n, bn, d, fr)
                     lo_l, hi_l, s_l = _speeds(kind, ql, n, bn, d)
@@ -214,12 +235,15 @@ def _rhs_body(Q, nb, normals, areas, vols, nu, beta, kind, scheme, viscous, bc_c
                                 flux[v] = fr[v]
                             else:
                                 flux[v] = (s2 * fl[v] - s1 * fr[v] + s1 * s2 * (qr[v] - ql[v])) / den
-                    if viscous:
+                    if viscous:                                      # two-point gradient of the cell values
                         hr = vols[j] / areas[f, j]
                         coef = 0.5 * (nu[c] + nu[j]) / (0.5 * (hl + hr))
                         for v in range(m):
-                            flux[v] -= coef * (qr[v] - ql[v])
+                            flux[v] -= coef * (Q[v, j] - Q[v, c])
                 else:
+                    if order2:                                       # boundary faces: cell value
+                        for v in range(m):
+                            ql[v] = Q[v, c]
                     _boundary_flux(kind, bc_code[f, c], ql, n, bn, nu[c], hl, bc_val[f, c], d, flux)
                 for v in range(m):
                     acc[v] -= flux[v] * areas[f, c] / vols[c]
@@ -234,49 +258,160 @@ def _rhs_body(Q, nb, normals, areas, vols, nu, beta, kind, scheme, viscous, bc_c
 # bc_code, bc_val, nchunk.
 _P = dict(parallel=True, fastmath=True, cache=True)
 @njit(**_P)
-def _rhs_lin_rus(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 0, False, bc, bv, nch)
+def _rhs_lin_rus(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 0, False, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_lin_rus_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 0, True, bc, bv, nch)
+def _rhs_lin_rus_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 0, True, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_lin_hll(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 1, False, bc, bv, nch)
+def _rhs_lin_hll(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 1, False, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_lin_hll_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 1, True, bc, bv, nch)
+def _rhs_lin_hll_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 1, True, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_burg_rus(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 0, False, bc, bv, nch)
+def _rhs_burg_rus(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 0, False, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_burg_rus_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 0, True, bc, bv, nch)
+def _rhs_burg_rus_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 0, True, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_burg_hll(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 1, False, bc, bv, nch)
+def _rhs_burg_hll(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 1, False, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_burg_hll_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 1, True, bc, bv, nch)
+def _rhs_burg_hll_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 1, True, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_swe_rus(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 0, False, bc, bv, nch)
+def _rhs_swe_rus(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 0, False, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_swe_rus_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 0, True, bc, bv, nch)
+def _rhs_swe_rus_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 0, True, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_swe_hll(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 1, False, bc, bv, nch)
+def _rhs_swe_hll(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 1, False, bc, bv, nch, False, sg)
 @njit(**_P)
-def _rhs_swe_hll_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 1, True, bc, bv, nch)
+def _rhs_swe_hll_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 1, True, bc, bv, nch, False, sg)
+@njit(**_P)
+def _rhs_lin_rus_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 0, False, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_lin_rus_v_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 0, True, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_lin_hll_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 1, False, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_lin_hll_v_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 1, True, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_burg_rus_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 0, False, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_burg_rus_v_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 0, True, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_burg_hll_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 1, False, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_burg_hll_v_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 1, True, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_swe_rus_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 0, False, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_swe_rus_v_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 0, True, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_swe_hll_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 1, False, bc, bv, nch, True, sg)
+@njit(**_P)
+def _rhs_swe_hll_v_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 1, True, bc, bv, nch, True, sg)
+
 
 _RHS_KERNELS = {
-    (LIN, RUSANOV, False): _rhs_lin_rus, (LIN, RUSANOV, True): _rhs_lin_rus_v,
-    (LIN, HLL, False): _rhs_lin_hll, (LIN, HLL, True): _rhs_lin_hll_v,
-    (BURG, RUSANOV, False): _rhs_burg_rus, (BURG, RUSANOV, True): _rhs_burg_rus_v,
-    (BURG, HLL, False): _rhs_burg_hll, (BURG, HLL, True): _rhs_burg_hll_v,
-    (SWE, RUSANOV, False): _rhs_swe_rus, (SWE, RUSANOV, True): _rhs_swe_rus_v,
-    (SWE, HLL, False): _rhs_swe_hll, (SWE, HLL, True): _rhs_swe_hll_v,
+    (LIN, RUSANOV, False, False): _rhs_lin_rus,
+    (LIN, RUSANOV, True, False): _rhs_lin_rus_v,
+    (LIN, HLL, False, False): _rhs_lin_hll,
+    (LIN, HLL, True, False): _rhs_lin_hll_v,
+    (BURG, RUSANOV, False, False): _rhs_burg_rus,
+    (BURG, RUSANOV, True, False): _rhs_burg_rus_v,
+    (BURG, HLL, False, False): _rhs_burg_hll,
+    (BURG, HLL, True, False): _rhs_burg_hll_v,
+    (SWE, RUSANOV, False, False): _rhs_swe_rus,
+    (SWE, RUSANOV, True, False): _rhs_swe_rus_v,
+    (SWE, HLL, False, False): _rhs_swe_hll,
+    (SWE, HLL, True, False): _rhs_swe_hll_v,
+    (LIN, RUSANOV, False, True): _rhs_lin_rus_2,
+    (LIN, RUSANOV, True, True): _rhs_lin_rus_v_2,
+    (LIN, HLL, False, True): _rhs_lin_hll_2,
+    (LIN, HLL, True, True): _rhs_lin_hll_v_2,
+    (BURG, RUSANOV, False, True): _rhs_burg_rus_2,
+    (BURG, RUSANOV, True, True): _rhs_burg_rus_v_2,
+    (BURG, HLL, False, True): _rhs_burg_hll_2,
+    (BURG, HLL, True, True): _rhs_burg_hll_v_2,
+    (SWE, RUSANOV, False, True): _rhs_swe_rus_2,
+    (SWE, RUSANOV, True, True): _rhs_swe_rus_v_2,
+    (SWE, HLL, False, True): _rhs_swe_hll_2,
+    (SWE, HLL, True, True): _rhs_swe_hll_v_2,
 }
 
 
-def rhs_kernel(Q, nb, normals, areas, vols, nu, beta, kind, scheme, viscous, bc_code, bc_val, nchunk):
+def rhs_kernel(Q, nb, normals, areas, vols, nu, beta, kind, scheme, viscous, bc_code, bc_val, nchunk,
+               sig=None):
     """dQ/dt = -(1/V) sum_f A_f F_n  (without the source term).
 
     Q (m, ncells); nb, areas, bc_code (nfaces, ncells); normals (d, nfaces, ncells);
     vols, nu (ncells,); beta (d, ncells) (only used for kind 0); bc_val (nfaces, ncells, m).
     viscous is False when nu is zero everywhere (skips the viscous flux).
+    sig: slopes (d, m, ncells) from slope_kernel for second order, None for first order.
     """
-    return _RHS_KERNELS[(kind, scheme, bool(viscous))](Q, nb, normals, areas, vols, nu, beta,
-                                                       bc_code, bc_val, nchunk)
+    order2 = sig is not None
+    if not order2:
+        sig = _NO_SLOPES
+    return _RHS_KERNELS[(kind, scheme, bool(viscous), order2)](Q, nb, normals, areas, vols, nu, beta,
+                                                               bc_code, bc_val, nchunk, sig)
+
+
+_NO_SLOPES = np.zeros((1, 1, 1))
+
+
+@njit(parallel=True, fastmath=True, cache=True)
+def slope_kernel(Q, ref, nb, normals, areas, vols, kind):
+    """Minmod-limited slopes (d, m, ncells) of D = Q - ref along each axis of a Cartesian mesh.
+
+    Same slopes as Reconstruct.minmod: one-sided differences to the two neighbours along the axis,
+    divided by the distance between the cell centers (mean of the two widths), combined by minmod.
+    A cell without a neighbour on one side (boundary) gets slope 0 along that axis (Reconstruct
+    wraps around periodically there instead; on periodic meshes the two agree).
+    Reconstructing D instead of Q: with ref = a steady state (e.g. a lake at rest), the face values
+    are ref (first order) + a limited linear D, so the limiter acts on the perturbation only and
+    the reference state is reproduced exactly. ref = zeros gives plain MUSCL on Q.
+    Shallow water (kind 2): if a face depth would fall below 10 % of the cell depth, the cell
+    falls back to first order (keeps the depth positive)."""
+    m, ncells = Q.shape
+    d = normals.shape[0]
+    nfaces = nb.shape[0]
+    sig = np.zeros((d, m, ncells))
+    for c in prange(ncells):
+        back = np.zeros((d, m))
+        fwd = np.zeros((d, m))
+        have_b = np.zeros(d, dtype=np.bool_)
+        have_f = np.zeros(d, dtype=np.bool_)
+        for f in range(nfaces):
+            j = nb[f, c]
+            if j < 0:
+                continue
+            k = 0
+            for kk in range(1, d):
+                if abs(normals[kk, f, c]) > abs(normals[k, f, c]):
+                    k = kk
+            dist = 0.5 * (vols[c] / areas[f, c] + vols[j] / areas[f, j])
+            if normals[k, f, c] > 0.0:
+                have_f[k] = True
+                for v in range(m):
+                    fwd[k, v] = ((Q[v, j] - ref[v, j]) - (Q[v, c] - ref[v, c])) / dist
+            else:
+                have_b[k] = True
+                for v in range(m):
+                    back[k, v] = ((Q[v, c] - ref[v, c]) - (Q[v, j] - ref[v, j])) / dist
+        for k in range(d):
+            if have_b[k] and have_f[k]:
+                for v in range(m):
+                    a, b = back[k, v], fwd[k, v]
+                    if a * b > 0.0:
+                        sig[k, v, c] = a if abs(a) < abs(b) else b
+        if kind == 2:                                            # depth positivity
+            ok = True
+            for f in range(nfaces):
+                s = 0.0
+                for k in range(d):
+                    s += sig[k, 0, c] * normals[k, f, c]
+                if Q[0, c] + 0.5 * vols[c] / areas[f, c] * s < 0.1 * Q[0, c]:
+                    ok = False
+            if not ok:
+                for k in range(d):
+                    for v in range(m):
+                        sig[k, v, c] = 0.0
+    return sig
 
 
 def default_nchunk():
@@ -375,10 +510,14 @@ def dt_kernel(Q, normals, h, beta, kind):
 class FastRiemannSolver(RiemannSolver):
     """RiemannSolver whose solve_F runs in a numba kernel (see the module docstring)."""
 
-    def __init__(self, claw, type: str = "rusanov", bc: dict | None = None):
-        super().__init__(claw, type, bc)
+    def __init__(self, claw, type: str = "rusanov", bc: dict | None = None, p=1, slope_method="minmod"):
+        super().__init__(claw, type, bc, p=p, slope_method=slope_method)
         self._fast = False
         self._setup_fast()
+
+    # optional reference state (m, ncells) for second order: the slopes are those of Q - recon_ref
+    # (see slope_kernel). None = plain MUSCL on Q. Only used by the numba path.
+    recon_ref = None
 
     def _setup_fast(self):
         claw, mesh = self.claw, self.mesh
@@ -387,6 +526,8 @@ class FastRiemannSolver(RiemannSolver):
         scheme = {"rusanov": RUSANOV, "hll": HLL}.get(self.type)
         if kind is None or scheme is None:
             return                                    # unsupported claw / flux: NumPy path
+        if self.p == 2 and (self.slope_method != "minmod" or mesh.element_type != "hcube"):
+            return                                    # numba second order: minmod on Cartesian meshes only
 
         m, nc, nf, d = claw.n_vars, mesh.ncells, mesh.nfaces, mesh.dim
         bc_code = np.zeros((nf, nc), dtype=np.int64)  # 0 = unlisted label: plain outflow
@@ -425,7 +566,12 @@ class FastRiemannSolver(RiemannSolver):
             rhs = super().solve_F(Q)
             return rhs if self.rhs_offset is None else rhs - self.rhs_offset
         Q = np.ascontiguousarray(Q, dtype=float)
-        rhs = rhs_kernel(Q, **self._fast_args)
+        sig = None
+        if self.p == 2:
+            a = self._fast_args
+            ref = self.recon_ref if self.recon_ref is not None else self._zero_ref(Q)
+            sig = slope_kernel(Q, ref, a["nb"], a["normals"], a["areas"], a["vols"], self._fast_kind)
+        rhs = rhs_kernel(Q, **self._fast_args, sig=sig)
         swe = self._fast_kind == SWE
         off = self.rhs_offset
         if swe or off is not None:
@@ -434,6 +580,12 @@ class FastRiemannSolver(RiemannSolver):
             finish_kernel(rhs, Q, float(getattr(self.claw, "grav", 0.0)), gh, swe,
                           off if off is not None else rhs, off is not None)
         return rhs
+
+    def _zero_ref(self, Q):
+        z = getattr(self, "_zeros", None)
+        if z is None or z.shape != Q.shape:
+            z = self._zeros = np.zeros_like(Q)
+        return z
 
     def min_dt_ratio(self, Q):
         """min over cells of h / max wave speed, or None if the NumPy path is in use."""

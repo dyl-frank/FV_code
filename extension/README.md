@@ -10,6 +10,7 @@ their outputs, and the input data. Every script can be run from any directory.
 | `tsunami/` | Deterministic run on real bathymetry, DART comparison, ParaView scene |
 | `priors/` | Checks and figures of the Monte Carlo source priors ([details](priors/README.md)) |
 | `monte_carlo/` | Monte Carlo propagation of the priors to gauge wave heights, analysis, convergence ([details](monte_carlo/README.md)) |
+| `pce/` | Polynomial chaos expansion: design runs, PCE surrogate, statistics, Sobol indices, validation against MC ([details](pce/README.md)) |
 
 ## `tohoku/` library
 
@@ -47,13 +48,29 @@ for i in range(10):
     python tsunami/plot_gauges.py                                                     # gauge map -> tsunami/figures/gauge_map.png
     pvpython tsunami/tsunami_scene.py [--render | --still] [--dir RUN] [--labels main|all|none] [--no-gauges]
     python priors/check_priors.py | priors/plot_priors.py | priors/makefigs.py        # -> priors/figures/
-    python monte_carlo/mc_tsunami.py -n 1000 --workers 4                              # -> monte_carlo/results/
-    python monte_carlo/mc_analyze.py ; python monte_carlo/mc_convergence.py           # -> monte_carlo/figures/
+    python monte_carlo/mc_tsunami.py -n 1000 --order 2 --res 3 --workers 4            # -> monte_carlo/MC-RESULTS.ORDER.2.RES.3/
+    python monte_carlo/mc_analyze.py --order 2 --res 3 ; python monte_carlo/mc_convergence.py --order 2 --res 3
+                                                                                      # -> monte_carlo/figures/MC-RESULTS.ORDER.2.RES.3/
+    python pce/pce_tsunami.py -n 5000 --order 2 --res 3 --workers 4                   # -> pce/PCE-RESULTS.ORDER.2.RES.3/
+    python pce/pce_analyze.py --order 2 --res 3                                       # -> pce/figures/PCE-RESULTS.ORDER.2.RES.3/
     python data/observations/nowphas_to_gauges.py PATH/TO/2011TohokuTsunamiDataPack_en.zip
 
 Open boundaries use the Flather radiation condition (`bc="flather"`, in `src/CLAW.py` and `src/fast_solver.py`):
 outgoing waves leave and the incoming characteristic is held at the sea at rest. Plain extrapolation (`--bc out`)
 leaves that characteristic undamped and blew up where the old north edge (43 N) crossed the Hokkaido shelf.
 
-On the cluster: `qsub run_mc.uge`, then `qsub -hold_jid mc_tsunami run_analysis.uge` (from the repository root).
-Outputs (`tsunami/output_tsunami/`, `tsunami/figures/`, `monte_carlo/results/`, `monte_carlo/figures/`) are gitignored.
+Spatial order: every model run takes `order=1` (first order) or `order=2` (MUSCL: minmod-limited linear
+reconstruction of the deviation from the lake at rest, numba path in `src/fast_solver.py`; the rest state
+stays exact). Order 2 costs about 1.6x per time step and gives markedly higher, less diffused wave peaks.
+Monte Carlo and PCE runs keep one folder per order and resolution, `MC-RESULTS.ORDER.<order>.RES.<res>`
+and `PCE-RESULTS.ORDER.<order>.RES.<res>` (`tohoku/paths.py`), with figures under the same name.
+
+On the cluster, from the repository root (see the header of each script for the options):
+
+    qsub -t 1-8 -N mc_o2_r3 -v ORDER=2,RES=3 run_mc.sh                                       # Monte Carlo, 48 h per node
+    qsub -hold_jid mc_o2_r3 -pe smp 1 -l h_rt=2:00:00 -v ANALYZE_ONLY=1,ORDER=2,RES=3 run_mc.sh   # its analysis
+    qsub -t 1-4 -N pce_o2_r3 -v ORDER=2,RES=3 run_pce.sh                                     # PCE design runs
+    qsub -hold_jid pce_o2_r3 -pe smp 1 -l h_rt=4:00:00 -v ANALYZE_ONLY=1,ORDER=2,RES=3 run_pce.sh # PCE fit and analysis
+
+Outputs (`tsunami/output_tsunami/`, `monte_carlo/MC-RESULTS.*/`, `monte_carlo/figures/`, `pce/PCE-RESULTS.*/`,
+`pce/figures/`) and the cluster job logs are gitignored.

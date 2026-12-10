@@ -5,7 +5,7 @@
                USGS finite-fault model (default) or the single baseline patch (tohoku.sources).
 * Model      : shallow water equations, well-balanced, no run-up (tohoku.model).
 
-Usage:  python tsunami.py [--hours 3] [--res 3] [--source usgs|simple] [--bc flather|out] [--plot]
+Usage:  python tsunami.py [--hours 3] [--res 3] [--source usgs|simple] [--bc flather|out] [--order 1|2] [--plot]
         --res  : grid spacing in arc-minutes (3 -> ~5 km)
 Output: output_tsunami/ (solution.npz, geometry.npz, gauges.npz, paraview/)
 """
@@ -48,6 +48,8 @@ def main():
     ap.add_argument("--res", type=int, default=3, help="grid spacing in arc-minutes (multiple of 1)")
     ap.add_argument("--output-every", type=int, default=20)
     ap.add_argument("--cfl", type=float, default=0.4)
+    ap.add_argument("--order", type=int, choices=[1, 2], default=1,
+                    help="spatial order: 1 = first order, 2 = MUSCL (minmod) reconstruction")
     ap.add_argument("--source", choices=["usgs", "simple"], default="usgs",
                     help="usgs: 325-subfault USGS finite-fault model; simple: single baseline patch")
     ap.add_argument("--bc", choices=["flather", "out"], default="flather",
@@ -80,7 +82,7 @@ def main():
 
     out_dir.mkdir(parents=True, exist_ok=True)
     dom.save_geometry(out_dir / "geometry.npz")
-    model = TsunamiModel(dom, DETERMINISTIC_GAUGES, cfl=args.cfl, bc=args.bc)
+    model = TsunamiModel(dom, DETERMINISTIC_GAUGES, cfl=args.cfl, bc=args.bc, order=args.order)
     model.run(eta0, args.hours, output_dir=out_dir, output_every=args.output_every)
     model.stepper.save_gauges(out_dir / "gauges.npz")
     if not args.no_export:

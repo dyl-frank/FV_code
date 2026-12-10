@@ -177,11 +177,10 @@ def run(A, out, n_base=8000, boot=200, seed=0):
 if __name__ == "__main__":
     import argparse
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--results", default=str(C.paths.MC_RESULTS))
-    ap.add_argument("--out", default=str(C.paths.MC_FIGURES / "analysis"))
+    C.run_args(ap, "analysis")
     ap.add_argument("--all-gauges", action="store_true")
     ap.add_argument("--n-base", type=int, default=8000)
     ap.add_argument("--boot", type=int, default=200)
-    a = ap.parse_args()
+    a = C.resolve_run(ap.parse_args())
     from pathlib import Path
     run(C.load_all(a.results, a.all_gauges), Path(a.out), a.n_base, a.boot)

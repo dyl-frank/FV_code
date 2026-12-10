@@ -27,14 +27,13 @@ from mc_common import QOIS
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--results", default=str(C.paths.MC_RESULTS))
-    ap.add_argument("--out", default=str(C.paths.MC_FIGURES / "analysis"))
+    C.run_args(ap, "analysis")
     ap.add_argument("--no-deterministic", action="store_true", help="do not overlay the deterministic USGS run")
     ap.add_argument("--all-gauges", action="store_true", help="also analyse gauges without observed or deterministic data")
     ap.add_argument("--no-sobol", action="store_true", help="skip the Sobol analysis (slowest part)")
     ap.add_argument("--thresholds", type=float, nargs="+", default=[0.5, 1.0, 2.0, 3.0],
                     help="eta_max thresholds [m] for exceedance probabilities")
-    a = ap.parse_args()
+    a = C.resolve_run(ap.parse_args())
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt

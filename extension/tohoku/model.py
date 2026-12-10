@@ -1,12 +1,14 @@
 """Shallow-water tsunami model on ETOPO bathymetry, shared by the deterministic and Monte Carlo runs.
 
     dom   = Domain(res=3)                                  # grid, bathymetry, projection (built once)
-    model = TsunamiModel(dom, gauges, cfl=0.4)             # solver + gauge recording (built once, Flather open boundaries)
+    model = TsunamiModel(dom, gauges, cfl=0.4, order=1)    # solver + gauge recording (built once, Flather open boundaries)
     t, eta = model.run(eta0, hours=3.0)                    # can be called many times
 
 Shallow water equations on a local equirectangular projection (metres), no Coriolis. Open
 boundaries: Flather radiation condition to the state at rest (bc="flather", default) or plain
-extrapolation (bc="out", unstable where the edge crosses steep bathymetry). Dry land is NOT treated: cells with elevation above sea level are given a thin water
+extrapolation (bc="out", unstable where the edge crosses steep bathymetry). Spatial order: order=1 (first order,
+cell values at the faces) or order=2 (MUSCL: minmod-limited linear reconstruction of the deviation
+from the lake at rest, i.e. of eta and the momentum; the rest state stays exact). Dry land is NOT treated: cells with elevation above sea level are given a thin water
 layer (H_MIN) so the solver stays stable. The shoreline therefore acts as a (partially) reflecting
 slope; there is no run-up.
 """
@@ -22,6 +24,7 @@ from mesh import build_cartesian_mesh                           # noqa: E402
 
 BOUNDARY_LABELS = (1, 2, 3, 4)
 BCS = ("flather", "out")
+ORDERS = (1, 2)       # spatial order: 1 = piecewise constant, 2 = piecewise linear (minmod-limited MUSCL)
 
 
 class Domain:
@@ -68,6 +71,9 @@ class RestBalancedSolver(FastRiemannSolver):
     The subtraction is FastRiemannSolver.rhs_offset, fused into its parallel source-term pass."""
 
     def set_rest_state(self, Q_rest):
+        # second order: reconstruct the deviation from the rest state (eta and momentum), so the
+        # limiter acts on the wave and not on the bathymetry, and the rest state stays exact
+        self.recon_ref = np.ascontiguousarray(Q_rest, dtype=float)
         self.rhs_offset = None
         self.rhs_rest = FastRiemannSolver.solve_F(self, Q_rest).copy()
         self.rhs_offset = self.rhs_rest
@@ -146,15 +152,18 @@ class _NoSnapshotStepper(GaugeStepper):
 class TsunamiModel:
     """Solver set up once on a Domain; `run(eta0, hours)` can then be called repeatedly."""
 
-    def __init__(self, dom, gauges, cfl=0.4, bc="flather", snapshots=True, verbose=True):
+    def __init__(self, dom, gauges, cfl=0.4, bc="flather", snapshots=True, verbose=True, order=1):
         if bc not in BCS:
             raise ValueError(f"bc must be one of {BCS}")
+        if order not in ORDERS:
+            raise ValueError(f"order must be one of {ORDERS}")
+        self.order = order
         self.dom = dom
         self.claw = ShallowWater(dom.mesh, grav=C.GRAV)
         self.claw.set_state(np.zeros(dom.h.size), dom.h.ravel(), 0.0, grad_h=dom.grad_h)
         Q_rest = np.vstack([C.GRAV * dom.h.ravel()[None], np.zeros((2, dom.h.size))])
         far_field = Q_rest if bc == "flather" else None            # radiate towards the sea at rest
-        self.solver = RestBalancedSolver(self.claw, bc={k: (bc, far_field) for k in BOUNDARY_LABELS})
+        self.solver = RestBalancedSolver(self.claw, bc={k: (bc, far_field) for k in BOUNDARY_LABELS}, p=order)
         self.solver.set_rest_state(Q_rest)
         stepper_cls = GaugeStepper if snapshots else _NoSnapshotStepper
         self.stepper = stepper_cls(self.claw, self.solver, type="rk4", cfl=cfl)
