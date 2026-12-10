@@ -5,7 +5,8 @@ import Reconstruct
 
 
 class RiemannSolver:
-    def __init__(self, claw, type: str = "rusanov", bc: dict | None = None, p=1):
+    def __init__(self, claw, type: str = "rusanov", bc: dict | None = None, p=1,
+                 slope_method="minmod"):
         self.claw = claw
         self.mesh = claw.mesh
         self.bc = bc or {}
@@ -20,6 +21,7 @@ class RiemannSolver:
             raise ValueError(f"Unknown Riemann solver '{type}'. Choose from {sorted(solvers)}")
         self._numerical_flux = solvers[self.type]
         self.p = p
+        self.slope_method = slope_method
         if p not in (1, 2):
             raise ValueError("Reconstruction order p must be 1 or 2 (piecewise constant or linear).")
 
@@ -112,7 +114,17 @@ class RiemannSolver:
         
         x = mesh.cell_centers[0] # cell-centered coordintes
         dx = mesh.cell_widths[0] # cell widths (dx)
-        QL, QR = Reconstruct.reconstruct(Q, dx, p=self.p)  # left and right face valu
+        face_values = Reconstruct.reconstruct(
+            Q, mesh, p=self.p, slope_method=self.slope_method,
+        )
+
+        if mesh.dim == 1:
+            QL, QR = face_values
+        elif mesh.dim == 2:
+            QL, QR, Qbottom, Qtop = face_values
+        else:
+            raise NotImplementedError("Reconstruction supports only 1D and 2D.")
+
         for f in range(mesh.nfaces):
             nb = mesh.neighbor_cell[f]
             n = mesh.face_normals[:, f]                   # (d, ncells)
@@ -121,9 +133,23 @@ class RiemannSolver:
             # coefficients like beta(x), nu(x) line up with n), then selected by mask.
             i = nb >= 0
             nb_safe = np.where(i, nb, np.arange(mesh.ncells))
-            right_face = n[0] > 0
-            qminus = np.where(right_face, QR, QL) # minus = interior cell
-            qplus = np.where(right_face, QL[:, nb_safe], QR[:, nb_safe]) # plus = neighbor cell
+            # Select the reconstruction direction for each Cartesian face.
+            if mesh.dim == 1:
+                qlow, qhigh = QL, QR
+                positive_face = n[0] > 0
+            else:
+                x_face = np.abs(n[0]) > 0.5
+                qlow = np.where(x_face, QL, Qbottom)
+                qhigh = np.where(x_face, QR, Qtop)
+                positive_face = np.where(x_face, n[0], n[1]) > 0
+
+            # Interior cell state and the neighboring cell's opposing face state.
+            qminus = np.where(positive_face, qhigh, qlow)
+            qplus = np.where(
+                positive_face,
+                qlow[:, nb_safe],
+                qhigh[:, nb_safe],
+            )
             face = self._face_coeffs(nb_safe)            # same coefficients on both sides of the face
             flux = self._numerical_flux(qminus, qplus, n, face)           # interior (and periodic) faces
 
