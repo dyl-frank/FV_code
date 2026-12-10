@@ -2,58 +2,20 @@
 
     python dart_compare.py [--gauges output_tsunami/gauges.npz] [--name DART21418] [--tmax 120]
 
-Observations: NDBC historical DART file 21418t2011.txt.gz (cached in data/, downloaded once if
+Observations: NDBC historical DART file 21418t2011.txt.gz (cached in data/observations/, downloaded once if
 missing). Water-column height [m] is de-tided by least squares (constant + drift + M2 S2 N2 K1 O1)
 fitted to the pre-earthquake record, so what remains is the tsunami (+ seismic noise in the first
 minutes). Time zero = USGS origin time 2011-03-11 05:46:24 UTC.
 """
 import argparse
-import gzip
-import urllib.request
-from datetime import datetime, timezone
+import sys
 from pathlib import Path
 
 import numpy as np
 
-HERE = Path(__file__).resolve().parent
-DART_URL = "https://www.ndbc.noaa.gov/data/historical/dart/21418t2011.txt.gz"
-DART_FILE = HERE / "data" / "dart_21418_2011.txt.gz"
-ORIGIN = datetime(2011, 3, 11, 5, 46, 24, tzinfo=timezone.utc)
-TIDE_PERIODS_H = [12.4206, 12.0, 12.6583, 23.9345, 25.8193]      # M2 S2 N2 K1 O1
-
-
-def load_dart(path=DART_FILE):
-    if not path.exists():
-        print("DART record missing, downloading from NDBC (one time) ...")
-        path.parent.mkdir(exist_ok=True)
-        urllib.request.urlretrieve(DART_URL, path)
-    t, h = [], []
-    with gzip.open(path, "rt") as fh:
-        for line in fh:
-            if line.startswith("#"):
-                continue
-            v = line.split()
-            if len(v) < 8 or float(v[7]) > 9000:               # 9999 = missing
-                continue
-            dt = datetime(*(int(a) for a in v[:6]), tzinfo=timezone.utc)
-            t.append((dt - ORIGIN).total_seconds())
-            h.append(float(v[7]))
-    t, h = np.array(t), np.array(h)
-    order = np.argsort(t)
-    return t[order], h[order]
-
-
-def detide(t, h, t_fit_end=-300.0, t_fit_start=-4 * 86400.0):
-    """Fit tide to the record before the earthquake, subtract it everywhere."""
-    def design(tt):
-        cols = [np.ones_like(tt), tt / 86400.0]
-        for P in TIDE_PERIODS_H:
-            w = 2 * np.pi / (P * 3600.0)
-            cols += [np.cos(w * tt), np.sin(w * tt)]
-        return np.column_stack(cols)
-    sel = (t > t_fit_start) & (t < t_fit_end)
-    coef, *_ = np.linalg.lstsq(design(t[sel]), h[sel], rcond=None)
-    return h - design(t) @ coef
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from tohoku import paths                                            # noqa: E402
+from tohoku.gauges import detide, load_ndbc_dart                     # noqa: E402
 
 
 def first_exceed(t, y, thr):
@@ -63,10 +25,10 @@ def first_exceed(t, y, thr):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--gauges", default=str(HERE / "output_tsunami" / "gauges.npz"))
+    ap.add_argument("--gauges", default=str(paths.TSUNAMI_OUT / "gauges.npz"))
     ap.add_argument("--name", default="DART21418")
     ap.add_argument("--tmax", type=float, default=None, help="plot/metric window end [min]")
-    ap.add_argument("--out", default=str(HERE / "figures" / "dart_comparison.png"))
+    ap.add_argument("--out", default=str(paths.TSUNAMI_FIGURES / "dart_comparison.png"))
     args = ap.parse_args()
 
     g = np.load(args.gauges)
@@ -77,8 +39,8 @@ def main():
     tmax = (args.tmax * 60.0) if args.tmax else tm[-1]
     tmax = min(tmax, tm[-1])
 
-    to, ho = load_dart()
-    eo = detide(to, ho)
+    to, ho = load_ndbc_dart()
+    eo = detide(to, ho, fit_start=-4 * 86400.0, fit_end=-300.0)
     win = (to >= -1800.0) & (to <= tmax)
     to, eo = to[win], eo[win]
 

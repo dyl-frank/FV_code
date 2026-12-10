@@ -266,8 +266,13 @@ class ShallowWater(MultiVariateCLAW):
         "in"   : prescribed state qb = [rho, rho v...] (the flux is f(qb) . n)
         "out"  : free outflow (flux f(u) . n)
         "wall" : impermeable wall (zero mass flux, pressure flux rho^2/2 n)
+        "flather": open boundary radiating to a far-field state qb = [rho_e, rho_e v_e...]
+                 (Flather 1976). The face keeps the interior rho and tangential velocity; the
+                 normal velocity is v_e.n + (rho - rho_e) / sqrt(rho_e), i.e. u_n = sqrt(g/h) eta
+                 about a state at rest. Outgoing waves leave, the incoming characteristic is
+                 driven to the far-field value (unlike "out", which leaves it undamped).
     """
-    BCS = ("in", "out", "wall")
+    BCS = ("in", "out", "wall", "flather")
     RHO_MIN = 1e-12
 
     def __init__(self, mesh, grad_h=None, grav=9.81):
@@ -393,7 +398,20 @@ class ShallowWater(MultiVariateCLAW):
             q = u.copy()
             q[1:] -= 2.0 * np.sum(u[1:] * n, axis=0) * n
             return q
+        if bc == "flather":
+            return self._flather_state(u, n, qb)
         return u.copy()                                    # out
+
+    def _flather_state(self, u, n, qb):
+        """Face state of the Flather condition (see the class docstring)."""
+        ext = self._prescribed(qb, u)
+        rho, _, v = self._split(u)
+        rho_e, _, v_e = self._split(ext)
+        vn = np.sum(v * n, axis=0)
+        vn_f = np.sum(v_e * n, axis=0) + (rho - rho_e) / np.sqrt(np.maximum(rho_e, self.RHO_MIN))
+        q = u.copy()
+        q[1:] = rho * (v + (vn_f - vn) * n)
+        return q
 
     def f_boundary(self, u, g, n, bc, qb=None, gb=None):
         """Boundary flux-normal, shape (d + 1, ...)."""
@@ -403,7 +421,12 @@ class ShallowWater(MultiVariateCLAW):
             flux = np.zeros_like(u)
             flux[1:] = 0.5 * u[0] * u[0] * n
             return flux
-        state = self._prescribed(qb, u) if bc == "in" else u
+        if bc == "in":
+            state = self._prescribed(qb, u)
+        elif bc == "flather":
+            state = self._flather_state(u, n, qb)
+        else:
+            state = u
         return np.einsum("mdk,dk->mk", self.flux_invisc(state), n)
 
 

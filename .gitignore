@@ -232,8 +232,9 @@ __marimo__/
 *.vtu
 *.pvd
 # keep the small bathymetry cache for the tsunami case so nobody has to download it
-!extension/tsunami/data/*.npz
+!extension/data/bathymetry/*.npz
 
 # other
 extension/tsunami/output_tsunami/
-extension/tsunami/figures/
+extension/monte_carlo/results/
+extension/monte_carlo/figures/

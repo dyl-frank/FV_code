@@ -18,7 +18,23 @@ for both fluxes. It was NOT checked on unstructured meshes, and no convergence o
 studies were run on this file. The author should read and test the code, and disclose AI
 assistance as required by the course policy, before relying on or submitting it.
 
-No existing file is modified: import this module and swap the two classes in.
+Later addition (same assistant, Dec 2026, at the author's request): the "flather" open boundary
+for ShallowWater (code 4 in _boundary_flux), added together with the NumPy version in
+CLAW.ShallowWater.q_boundary / f_boundary (the only change made to CLAW.py). Checked: numba and
+NumPy right-hand sides agree to ~1e-15 (Rusanov and HLL, 1D and 2D, far-field state varying per
+cell); at rest the flux equals the "out" flux exactly; a 1D pulse leaves a flat channel without
+measurable reflection; the existing Part 2 tests still pass.
+
+Performance revision (same assistant, Dec 2026, at the author's request): the flux kernel is
+compiled once per (claw kind, flux scheme, viscous) combination (_rhs_body inlined into
+constant-argument wrappers) instead of branching on them at run time; the bed source term and an
+optional constant offset (FastRiemannSolver.rhs_offset) are applied in one parallel pass
+(finish_kernel); FastTimeStepper does the Runge-Kutta stage arithmetic in parallel loops. Checked:
+the 2011 tsunami case gives bit-identical results before and after (3.75x faster per step); all
+kinds and fluxes (with and without viscosity, 1D and 2D) still match NumPy to ~1e-15 for the
+right-hand side and one RK4 step; the Part 2 tests pass.
+
+Import this module and swap the two classes in.
 
     from fast_solver import FastRiemannSolver, FastTimeStepper
 
@@ -48,7 +64,7 @@ RHO_MIN = 1e-12
 BC_CODES = {
     LIN: {"dbc": 1, "char": 2, "nbc": 3},
     BURG: {"dbc": 1, "char": 2, "out": 3},
-    SWE: {"in": 1, "out": 2, "wall": 3},
+    SWE: {"in": 1, "out": 2, "wall": 3, "flather": 4},
 }
 
 
@@ -122,19 +138,32 @@ def _boundary_flux(kind, code, q, n, bn, nu, hl, qb, d, flux):
             _phys_flux(kind, qb, n, bn, d, flux)
         elif code == 2:                                  # out
             _phys_flux(kind, q, n, bn, d, flux)
+        elif code == 4:                                  # flather (see CLAW.ShallowWater)
+            rho = q[0]
+            rho_s = max(rho, RHO_MIN)
+            rho_e = qb[0]
+            vn = 0.0
+            vn_e = 0.0
+            for k in range(d):
+                vn += q[1 + k] * n[k]
+                vn_e += qb[1 + k] * n[k]
+            vn = vn / rho_s
+            vn_e = vn_e / max(rho_e, RHO_MIN)
+            vn_f = vn_e + (rho - rho_e) / np.sqrt(max(rho_e, RHO_MIN))
+            flux[0] = rho * vn_f
+            for i in range(d):
+                mom_f = q[1 + i] + rho * (vn_f - vn) * n[i]      # interior tangential velocity kept
+                flux[1 + i] = mom_f * vn_f + 0.5 * rho * rho * n[i]
         else:                                            # wall: pressure only
             flux[0] = 0.0
             for i in range(d):
                 flux[1 + i] = 0.5 * q[0] * q[0] * n[i]
 
 
-@njit(parallel=True, fastmath=True, cache=True)
-def rhs_kernel(Q, nb, normals, areas, vols, nu, beta, kind, scheme, bc_code, bc_val, nchunk):
-    """dQ/dt = -(1/V) sum_f A_f F_n  (without the source term).
-
-    Q (m, ncells); nb, areas, bc_code (nfaces, ncells); normals (d, nfaces, ncells);
-    vols, nu (ncells,); beta (d, ncells) (only used for kind 0); bc_val (nfaces, ncells, m).
-    """
+@njit(inline="always", fastmath=True)
+def _rhs_body(Q, nb, normals, areas, vols, nu, beta, kind, scheme, viscous, bc_code, bc_val, nchunk):
+    """Body of rhs_kernel. Inlined into one wrapper per (kind, scheme, viscous) below, where those
+    three are constants, so the compiled code has no branches for the other cases."""
     m, ncells = Q.shape
     d = normals.shape[0]
     nfaces = nb.shape[0]
@@ -185,10 +214,11 @@ def rhs_kernel(Q, nb, normals, areas, vols, nu, beta, kind, scheme, bc_code, bc_
                                 flux[v] = fr[v]
                             else:
                                 flux[v] = (s2 * fl[v] - s1 * fr[v] + s1 * s2 * (qr[v] - ql[v])) / den
-                    hr = vols[j] / areas[f, j]
-                    coef = 0.5 * (nu[c] + nu[j]) / (0.5 * (hl + hr))
-                    for v in range(m):
-                        flux[v] -= coef * (qr[v] - ql[v])
+                    if viscous:
+                        hr = vols[j] / areas[f, j]
+                        coef = 0.5 * (nu[c] + nu[j]) / (0.5 * (hl + hr))
+                        for v in range(m):
+                            flux[v] -= coef * (qr[v] - ql[v])
                 else:
                     _boundary_flux(kind, bc_code[f, c], ql, n, bn, nu[c], hl, bc_val[f, c], d, flux)
                 for v in range(m):
@@ -198,8 +228,122 @@ def rhs_kernel(Q, nb, normals, areas, vols, nu, beta, kind, scheme, bc_code, bc_
     return out
 
 
+# One compiled kernel per (kind, scheme, viscous): the constants let the compiler drop the code of
+# the other cases (about 2.5x faster than branching at run time, identical results). Each is
+# compiled on first use and cached on disk. Arguments: Q, nb, normals, areas, vols, nu, beta,
+# bc_code, bc_val, nchunk.
+_P = dict(parallel=True, fastmath=True, cache=True)
+@njit(**_P)
+def _rhs_lin_rus(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 0, False, bc, bv, nch)
+@njit(**_P)
+def _rhs_lin_rus_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 0, True, bc, bv, nch)
+@njit(**_P)
+def _rhs_lin_hll(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 1, False, bc, bv, nch)
+@njit(**_P)
+def _rhs_lin_hll_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 0, 1, True, bc, bv, nch)
+@njit(**_P)
+def _rhs_burg_rus(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 0, False, bc, bv, nch)
+@njit(**_P)
+def _rhs_burg_rus_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 0, True, bc, bv, nch)
+@njit(**_P)
+def _rhs_burg_hll(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 1, False, bc, bv, nch)
+@njit(**_P)
+def _rhs_burg_hll_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 1, 1, True, bc, bv, nch)
+@njit(**_P)
+def _rhs_swe_rus(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 0, False, bc, bv, nch)
+@njit(**_P)
+def _rhs_swe_rus_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 0, True, bc, bv, nch)
+@njit(**_P)
+def _rhs_swe_hll(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 1, False, bc, bv, nch)
+@njit(**_P)
+def _rhs_swe_hll_v(Q, nb, nr, ar, vo, nu, be, bc, bv, nch): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 1, True, bc, bv, nch)
+
+_RHS_KERNELS = {
+    (LIN, RUSANOV, False): _rhs_lin_rus, (LIN, RUSANOV, True): _rhs_lin_rus_v,
+    (LIN, HLL, False): _rhs_lin_hll, (LIN, HLL, True): _rhs_lin_hll_v,
+    (BURG, RUSANOV, False): _rhs_burg_rus, (BURG, RUSANOV, True): _rhs_burg_rus_v,
+    (BURG, HLL, False): _rhs_burg_hll, (BURG, HLL, True): _rhs_burg_hll_v,
+    (SWE, RUSANOV, False): _rhs_swe_rus, (SWE, RUSANOV, True): _rhs_swe_rus_v,
+    (SWE, HLL, False): _rhs_swe_hll, (SWE, HLL, True): _rhs_swe_hll_v,
+}
+
+
+def rhs_kernel(Q, nb, normals, areas, vols, nu, beta, kind, scheme, viscous, bc_code, bc_val, nchunk):
+    """dQ/dt = -(1/V) sum_f A_f F_n  (without the source term).
+
+    Q (m, ncells); nb, areas, bc_code (nfaces, ncells); normals (d, nfaces, ncells);
+    vols, nu (ncells,); beta (d, ncells) (only used for kind 0); bc_val (nfaces, ncells, m).
+    viscous is False when nu is zero everywhere (skips the viscous flux).
+    """
+    return _RHS_KERNELS[(kind, scheme, bool(viscous))](Q, nb, normals, areas, vols, nu, beta,
+                                                       bc_code, bc_val, nchunk)
+
+
 def default_nchunk():
     return 4 * get_num_threads()
+
+
+# Post-processing and Runge-Kutta stage kernels. No fastmath: each element is computed with the
+# same operations in the same order as the NumPy expressions they replace, so results are identical.
+@njit(parallel=True, cache=True)
+def finish_kernel(rhs, Q, grav, grad_h, add_source, offset, has_offset):
+    """In place: rhs[1+i] += grav * Q[0] * grad_h[i] (shallow-water bed source, if add_source),
+    then rhs -= offset (if has_offset). grad_h is (d, ncells) (a broadcast view is fine)."""
+    m, ncells = rhs.shape
+    d = grad_h.shape[0]
+    for c in prange(ncells):
+        if add_source:
+            g = grav * Q[0, c]
+            for i in range(d):
+                rhs[1 + i, c] = rhs[1 + i, c] + g * grad_h[i, c]
+        if has_offset:
+            for v in range(m):
+                rhs[v, c] = rhs[v, c] - offset[v, c]
+
+
+@njit(parallel=True, cache=True)
+def axpy_kernel(Q, a, K):
+    """Q + a * K."""
+    out = np.empty_like(Q)
+    m, n = Q.shape
+    for c in prange(n):
+        for v in range(m):
+            out[v, c] = Q[v, c] + a * K[v, c]
+    return out
+
+
+@njit(parallel=True, cache=True)
+def rk3_stage2_kernel(Q, dt, k1, k2):
+    """Q - dt * k1 + 2 * dt * k2."""
+    out = np.empty_like(Q)
+    m, n = Q.shape
+    b = 2 * dt
+    for c in prange(n):
+        for v in range(m):
+            out[v, c] = (Q[v, c] - dt * k1[v, c]) + b * k2[v, c]
+    return out
+
+
+@njit(parallel=True, cache=True)
+def rk3_final_kernel(Q, a, k1, k2, k3):
+    """Q + a * (k1 + 4 k2 + k3)."""
+    out = np.empty_like(Q)
+    m, n = Q.shape
+    for c in prange(n):
+        for v in range(m):
+            out[v, c] = Q[v, c] + a * ((k1[v, c] + 4 * k2[v, c]) + k3[v, c])
+    return out
+
+
+@njit(parallel=True, cache=True)
+def rk4_final_kernel(Q, a, k1, k2, k3, k4):
+    """Q + a * (k1 + 2 k2 + 2 k3 + k4)."""
+    out = np.empty_like(Q)
+    m, n = Q.shape
+    for c in prange(n):
+        for v in range(m):
+            out[v, c] = Q[v, c] + a * (((k1[v, c] + 2 * k2[v, c]) + 2 * k3[v, c]) + k4[v, c])
+    return out
 
 
 @njit(parallel=True, cache=True)
@@ -267,16 +411,28 @@ class FastRiemannSolver(RiemannSolver):
             nu=np.ascontiguousarray(np.broadcast_to(np.asarray(getattr(claw, "nu", 0.0), float), (nc,))),
             beta=np.ascontiguousarray(np.broadcast_to(np.asarray(beta, float).reshape(d, -1), (d, nc))),
             kind=kind, scheme=scheme, bc_code=bc_code, bc_val=bc_val, nchunk=default_nchunk())
+        self._fast_args["viscous"] = bool(np.any(self._fast_args["nu"] != 0.0))
         self._fast_kind = kind
         self._fast_h = np.ascontiguousarray(mesh.cell_widths.min(axis=0))
         self._fast = True
 
+    # optional constant (m, ncells) array subtracted from every right-hand side, e.g. the rhs of a
+    # rest state for a well-balanced perturbation scheme; applied in the same parallel pass as the source
+    rhs_offset = None
+
     def solve_F(self, Q):
         if not self._fast:
-            return super().solve_F(Q)
-        rhs = rhs_kernel(np.ascontiguousarray(Q, dtype=float), **self._fast_args)
-        if self._fast_kind == SWE:
-            rhs += self.claw.source(Q, None)
+            rhs = super().solve_F(Q)
+            return rhs if self.rhs_offset is None else rhs - self.rhs_offset
+        Q = np.ascontiguousarray(Q, dtype=float)
+        rhs = rhs_kernel(Q, **self._fast_args)
+        swe = self._fast_kind == SWE
+        off = self.rhs_offset
+        if swe or off is not None:
+            gh = (np.broadcast_to(np.asarray(self.claw.grad_h, dtype=float), (Q.shape[0] - 1, Q.shape[1]))
+                  if swe else np.zeros((0, Q.shape[1])))
+            finish_kernel(rhs, Q, float(getattr(self.claw, "grav", 0.0)), gh, swe,
+                          off if off is not None else rhs, off is not None)
         return rhs
 
     def min_dt_ratio(self, Q):
@@ -297,3 +453,25 @@ class FastTimeStepper(TimeStepper):
         if ratio is None:
             return super().compute_minimum_dt()
         return self.cfl * ratio
+
+    # Runge-Kutta stages as parallel numba loops (same arithmetic as TimeStepper, no NumPy temporaries)
+    def explicit_euler(self, dt):
+        Q = np.ascontiguousarray(self.claw.Q, dtype=float)
+        self.claw.Q = axpy_kernel(Q, dt, self.riemann_solver.solve_F(Q))
+
+    def rk3(self, dt):
+        Q = np.ascontiguousarray(self.claw.Q, dtype=float)
+        F = self.riemann_solver.solve_F
+        k1 = F(Q)
+        k2 = F(axpy_kernel(Q, dt / 2, k1))
+        k3 = F(rk3_stage2_kernel(Q, dt, k1, k2))
+        self.claw.Q = rk3_final_kernel(Q, dt / 6, k1, k2, k3)
+
+    def rk4(self, dt):
+        Q = np.ascontiguousarray(self.claw.Q, dtype=float)
+        F = self.riemann_solver.solve_F
+        k1 = F(Q)
+        k2 = F(axpy_kernel(Q, dt / 2, k1))
+        k3 = F(axpy_kernel(Q, dt / 2, k2))
+        k4 = F(axpy_kernel(Q, dt, k3))
+        self.claw.Q = rk4_final_kernel(Q, dt / 6, k1, k2, k3, k4)

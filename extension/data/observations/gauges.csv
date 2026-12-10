@@ -1,0 +1,13 @@
+# Observed gauges (read by tohoku/gauges.py). One row per gauge; added to the Monte Carlo gauges and overlaid by mc_analyze.py.
+# file: two columns (seconds after the 2011-03-11 05:46:24 UTC origin, surface elevation [m]), de-tided, path relative to this folder.
+# Leave file empty to record a gauge without an observation. Gauges outside the domain are skipped.
+name,lon,lat,file
+DART21418,148.698,38.718,dart_21418_detided.txt
+DART21401,152.583,42.617,dart_21401_detided.txt
+DART21413,152.123,30.528,dart_21413_detided.txt
+DART21419,155.735,44.455,dart_21419_detided.txt
+NOWPHAS_802_South_Iwate,142.0974,39.2580,nowphas_802_detided.txt
+NOWPHAS_803_North_Miyagi,141.8941,38.8572,nowphas_803_detided.txt
+NOWPHAS_804_Central_Iwate,142.1867,39.6267,nowphas_804_detided.txt
+NOWPHAS_806_Fukushima,141.1853,36.9727,nowphas_806_detided.txt
+NOWPHAS_807_North_Iwate,142.0665,40.1170,nowphas_807_detided.txt
