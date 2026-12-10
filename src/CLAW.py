@@ -266,8 +266,13 @@ class ShallowWater(MultiVariateCLAW):
         "in"   : prescribed state qb = [rho, rho v...] (the flux is f(qb) . n)
         "out"  : free outflow (flux f(u) . n)
         "wall" : impermeable wall (zero mass flux, pressure flux rho^2/2 n)
+        "flather": open boundary radiating to a far-field state qb = [rho_e, rho_e v_e...]
+                 (Flather 1976). The face keeps the interior rho and tangential velocity; the
+                 normal velocity is v_e.n + (rho - rho_e) / sqrt(rho_e), i.e. u_n = sqrt(g/h) eta
+                 about a state at rest. Outgoing waves leave, the incoming characteristic is
+                 driven to the far-field value (unlike "out", which leaves it undamped).
     """
-    BCS = ("in", "out", "wall")
+    BCS = ("in", "out", "wall", "flather")
     RHO_MIN = 1e-12
 
     def __init__(self, mesh, grad_h=None, grav=9.81):
@@ -393,7 +398,20 @@ class ShallowWater(MultiVariateCLAW):
             q = u.copy()
             q[1:] -= 2.0 * np.sum(u[1:] * n, axis=0) * n
             return q
+        if bc == "flather":
+            return self._flather_state(u, n, qb)
         return u.copy()                                    # out
+
+    def _flather_state(self, u, n, qb):
+        """Face state of the Flather condition (see the class docstring)."""
+        ext = self._prescribed(qb, u)
+        rho, _, v = self._split(u)
+        rho_e, _, v_e = self._split(ext)
+        vn = np.sum(v * n, axis=0)
+        vn_f = np.sum(v_e * n, axis=0) + (rho - rho_e) / np.sqrt(np.maximum(rho_e, self.RHO_MIN))
+        q = u.copy()
+        q[1:] = rho * (v + (vn_f - vn) * n)
+        return q
 
     def f_boundary(self, u, g, n, bc, qb=None, gb=None):
         """Boundary flux-normal, shape (d + 1, ...)."""
@@ -403,7 +421,12 @@ class ShallowWater(MultiVariateCLAW):
             flux = np.zeros_like(u)
             flux[1:] = 0.5 * u[0] * u[0] * n
             return flux
-        state = self._prescribed(qb, u) if bc == "in" else u
+        if bc == "in":
+            state = self._prescribed(qb, u)
+        elif bc == "flather":
+            state = self._flather_state(u, n, qb)
+        else:
+            state = u
         return np.einsum("mdk,dk->mk", self.flux_invisc(state), n)
 
 
@@ -623,3 +646,94 @@ class NavierStokes(MultiVariateCLAW):
             flux[1:-1] = P * n
             return flux - self._visc_normal("sym", q_b, g, n)
         return self._normal_flux(q_b, n) - self._visc_normal("adia", q_b, g, n)   # stickwall
+
+
+class Euler(NavierStokes):
+    """Compressible Euler equations of an ideal gas: Navier-Stokes with mu = 0.
+
+    Same state q = [rho, rho v_1, ..., rho v_d, rho E] and boundary conditions as NavierStokes;
+    boundary data may also be given in the nested form (rho_b, v_b, P_b), with v_b a scalar or
+    a sequence (e.g. (rho, [v1, v2], P)). "supin" uses all of it; "subin" uses rho_b and v_b
+    only (the pressure comes from the interior); "subout" accepts (P_b,) or the nested form.
+    """
+
+    def __init__(self, mesh, gamma=1.4, R=1.0):
+        super().__init__(mesh, gamma=gamma, mu=0.0, Pr=1.0, R=R)
+
+    @staticmethod
+    def _flatten(qb):
+        if qb is None:
+            return None
+        if isinstance(qb, (int, float, np.number)):
+            return np.array([float(qb)])
+        parts = [np.ravel(np.asarray(p, dtype=float)) for p in qb] if not isinstance(qb, np.ndarray) \
+            else [np.ravel(qb.astype(float))]
+        return np.concatenate(parts) if parts else None
+
+    def q_boundary(self, u, n, bc, qb=None):
+        qb = self._flatten(qb)
+        d = self.d
+        if qb is not None and qb.size == d + 2:
+            if bc == "subin":
+                qb = qb[:d + 1]                  # density and velocity only
+            elif bc == "subout":
+                qb = qb[-1:]                     # pressure only
+        return super().q_boundary(u, n, bc, qb)
+
+    def f_boundary(self, u, g, n, bc, qb=None, gb=None):
+        return super().f_boundary(u, g, n, bc, qb=self._flatten(qb), gb=gb)
+
+
+class QuasiOneDEuler(Euler):
+    """Quasi-one-dimensional Euler equations through an area variation A(x) (section 2.5).
+
+    q = [A rho, A rho v, A rho E]                (m = 3)
+    f_invisc(u) = A [rho v ; rho v^2 + P ; rho H v]
+    s = [0 ; P dA/dx ; 0]                        (right-hand side of eq. 45)
+
+    The Euler flux is homogeneous of degree one in q, so flux, wave speeds and the "pressure"
+    returned by _prim (which is A P) are inherited from Euler applied to q directly.
+
+    area, dadx : A(x) and dA/dx, functions of x or arrays (ncells,).
+
+    Boundary conditions (BCS), qb in primitive variables (rho_b, v_b, P_b):
+        "subin"   density and pressure prescribed, velocity from the interior
+        "subout"  pressure prescribed
+    """
+    BCS = ("subin", "subout")
+
+    def __init__(self, mesh, area, dAdx, gamma=1.4, R=1.0):
+        super().__init__(mesh, gamma=gamma, R=R)
+        if self.d != 1:
+            raise ValueError("quasi-1D Euler is one-dimensional (mesh.dim must be 1)")
+        self.var_names = ["A_rho", "A_rho_v", "A_rhoE"]
+        self.A = np.array(self._field(area))
+        self.dAdx = np.array(self._field(dAdx))
+
+    def source(self, u, g=None):
+        """s = [0, P dA/dx, 0], with P = (A P) / A."""
+        u = np.asarray(u, dtype=float)
+        s = np.zeros_like(u)
+        s[1] = self._prim(u)[3] * self.dAdx / self.A
+        return s
+
+    def q_boundary(self, u, n, bc, qb=None):
+        """Boundary state q^B(u, n), eq. (47)."""
+        self._check_bc(bc)
+        u = np.asarray(u, dtype=float)
+        rho_b, _, P_b = self._qb(self._flatten(qb), u, 3)
+        rho, mom, v, AP = self._prim(u)                   # rho and AP carry the factor A
+        if bc == "subin":
+            return self.A * self.to_conservative(rho_b, v, P_b)
+        return self.to_conservative(rho, v, self.A * P_b)             # subout
+
+    def f_boundary(self, u, g, n, bc, qb=None, gb=None):
+        """f^B = numerical flux between u and q^B(u, n), eq. (47)."""
+        return self._hll(np.asarray(u, dtype=float), self.q_boundary(u, n, bc, qb), n)
+
+    def output_fields(self, Q, F=None):
+        fields = super().output_fields(Q / self.A, None)
+        fields = {k: v for k, v in fields.items() if k not in self.var_names + ["rho_v1", "rhoE"]}
+        fields["A"] = self.A
+        fields.update(CLAW.output_fields(self, Q, F))
+        return fields

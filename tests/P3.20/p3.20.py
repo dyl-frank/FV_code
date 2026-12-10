@@ -6,7 +6,7 @@ import matplotlib.pyplot as plt
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "base" / "mesh_generation"))
-from CLAW import Euler          # NOTE: Euler class not implemented in src/CLAW.py yet
+from CLAW import Euler
 from convert_cfdedu_mesh import read_cfdedu_simplex_mesh
 from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper
@@ -25,7 +25,8 @@ NREF = 5
 mesh = read_cfdedu_simplex_mesh(ROOT / "cfdedu_py" / "mesh" / "meshes" / f"nacasym0cfg1-simp-nref{NREF}p1.mat")
 
 CFL = 0.4
-END_TIME = 50.0          # marched to steady state
+END_TIME = 0.5
+# END_TIME = 50.0          # marched to steady state
 GAMMA = 1.4
 RHO_INF, P_INF = 1.0, 1.0
 C_INF = np.sqrt(GAMMA * P_INF / RHO_INF)
@@ -54,7 +55,7 @@ for mach in mach_numbers:
     timestepper = TimeStepper(claw, solver, type="rk4", cfl=CFL)
 
     out = Path(f"./output.M.{mach:.2f}")
-    timestepper.run(T_end=END_TIME, output_dir=out, output_every=1000)
+    timestepper.run(T_end=END_TIME, output_dir=out, output_every=10)
 
     # Pressure over the airfoil surface (cells with a face on label 2), as in Figure 15
     on_airfoil = np.any(mesh.boundary_labels == 2, axis=0)

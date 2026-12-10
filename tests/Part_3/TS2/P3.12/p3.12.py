@@ -21,7 +21,7 @@ def eta0(x1, x2):
     eta[mask1] = 10.0
     return eta
 
-claw = ShallowWater(mesh, grav=9.8)
+claw = ShallowWater(mesh, grav=9.8,p=2)
 solver = RiemannSolver(claw, bc={k: ("wall", None) for k in (1, 2, 3, 4)}, p=2, slope_method="minmod")
 
 claw.set_state(eta0, 0.0, [0.0, 0.0])
@@ -31,5 +31,3 @@ timestepper = TimeStepper(claw, solver, type="rk4", cfl=CFL)
 timestepper.run(T_end=END_TIME,
                 output_dir=Path("./output"), 
                 output_every=5)
-
-

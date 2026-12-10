@@ -1,0 +1,164 @@
+\documentclass[12pt]{article}
+
+% --- page layout ---------------------------------------------
+\usepackage[margin=1in,headheight=15pt]{geometry}
+\usepackage{setspace}
+\usepackage{pdflscape}  % instead of lscape
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+
+% --- colour (load before tikz/svg to avoid option clashes) ---
+\usepackage[table]{xcolor}  % [table] enables \rowcolor, \cellcolor
+
+% --- math and symbols ----------------------------------------
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage[nointegrals]{wasysym}  % keep the amsmath integrals
+
+% --- tables --------------------------------------------------
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{makecell}
+
+% --- figures and floats --------------------------------------
+\usepackage{graphicx}
+\usepackage[justification=centering]{caption}  % load once, before subcaption
+\usepackage{subcaption}
+\usepackage{rotating}
+\usepackage{float}
+\usepackage{placeins}  % \FloatBarrier
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.16}
+\usepgfplotslibrary{groupplots,fillbetween}
+\usepackage{svg}  % \includesvg needs Inkscape and --shell-escape
+\usepackage{pdfpages}
+
+% --- other ---------------------------------------------------
+\usepackage{fancybox}
+\usepackage{listings}
+
+% --- bibliography (compile with biber) -----------------------
+\usepackage{csquotes}
+\usepackage[backend=biber,style=ieee]{biblatex}
+\addbibresource{references.bib}
+% \addbibresource{references-2.bib}
+% 
+% --- hyperlinks (keep near the end) --------------------------
+\usepackage{hyperref}
+
+% --- colours -------------------------------------------------
+\definecolor{NavyBlue}{RGB}{24,95,165}
+\definecolor{ForestGreen}{RGB}{15,110,86}
+\definecolor{Amber}{RGB}{155,65,10}
+\definecolor{RowGray}{RGB}{246,246,246}
+\definecolor{RowMid}{RGB}{218,218,218}
+\definecolor{HeaderBar}{RGB}{24,95,165}
+\definecolor{sea}{RGB}{66,135,190}
+\definecolor{flt}{RGB}{205,92,52}
+
+% --- column types --------------------------------------------
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{R}[1]{>{\raggedleft\arraybackslash}p{#1}}
+\newcolumntype{C}[1]{>{\centering\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+% --- markers -------------------------------------------------
+\newcommand{\Src}{\,\textcolor{NavyBlue}{\textsuperscript{\textbf{[S]}}}}
+\newcommand{\Est}{\,\textcolor{Amber}{\textsuperscript{\textbf{[E]}}}}
+\newcommand{\Elim}{\textbf{---}}
+\newcommand{\Mw}{M_\mathrm{w}}
+\newcommand{\U}{\mathcal{U}}
+\newcommand{\N}{\mathcal{N}}
+
+% --- formatting ----------------------------------------------
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{12pt}
+\singlespacing
+\numberwithin{equation}{section}
+\renewcommand{\eqref}[1]{Eq.~(\ref{#1})}
+\date{}
+
+\newcommand\blfootnote[1]{%
+  \begingroup
+  \renewcommand\thefootnote{}\footnote{#1}%
+  \addtocounter{footnote}{-1}%
+  \endgroup
+}
+
+% --- header and footer ---------------------------------------
+\pagestyle{fancy}
+\fancyhf{}
+\lhead{Team 3}
+\rhead{NUEN 410 Project Review}
+\cfoot{\thepage\ of \pageref{LastPage}}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% --- title formatting ----------------------------------------
+\newcommand{\projecttitle}[1]{{\Large\bfseries\centering #1\par}}
+\newcommand{\sectionheading}[1]{{\large\bfseries #1\par}\medskip}
+
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+% DOCUMENT BEGINS HERE
+%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
+
+\begin{document}
+
+% ===================================================================
+% TITLE PAGE
+% ===================================================================
+\pagestyle{empty}
+
+% TITLE PAGE
+    \begin{titlepage}
+    \centering
+    
+    \vspace*{1in}
+    
+    {\Large\bfseries AME 70732}\\[0.4em]
+    {\large Computational Fluid Dynamics}\\[0.2em]
+    {\today}
+    
+    \vspace{1.5in}
+    
+    % Main Title
+    {\fontsize{42}{50}\selectfont\bfseries 
+    FINAL PROJECT\par}
+    \vspace{0.5in}
+    
+    % Subtitle
+    {\LARGE\itshape and Uncertainty Quantification of the T\={o}hoku Tsunami \par}
+    
+    \vfill
+    
+    % Institution
+    {\large 
+    \textbf{University of Notre Dame}\\[0.4em]
+    D. Frank, S. Harder, W. Lewis}
+    
+    \newpage
+\end{titlepage}
+
+\section{Theory}
+\input{sections/pt1_theory}
+
+\section{First-Order, Inviscid, Cartesian CFD code}
+\input{sections/pt2_1st_order_invisc}
+
+\section{Second-Order, Inviscid, Cartesian CFD code}
+\input{sections/pt3_2nd_order_invisc}
+
+\section{First-Order, Inviscid, Non-Cartesian CFD code}
+\input{sections/pt4_1st_order_invisc_noncart}
+
+\section{Second-Order, Viscous, Cartesian CFD code}
+\input{sections/pt5_2nd_order_visc}
+
+\section{Extension}
+\input{sections/extension}
+
+\printbibliography
+\end{document}

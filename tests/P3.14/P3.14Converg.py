@@ -21,7 +21,7 @@ from scipy.optimize import brentq
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "post_processing_utilities"))
-from CLAW import Euler          # NOTE: Euler class not implemented in src/CLAW.py yet
+from CLAW import Euler
 from mesh import build_1d_cartesian_mesh
 from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper

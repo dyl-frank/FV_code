@@ -18,9 +18,9 @@ q = [rho, rho v1, rho v2, rho E]; ("stickwall", v_wall) is an adiabatic no-slip 
 with velocity v_wall.
 """
 
-mesh = build_uniform_cartesian_mesh([0.0, 0.0], [1.0, 1.0], [49, 49])   # not periodic
+mesh = build_uniform_cartesian_mesh([0.0, 0.0], [1.0, 1.0], [10, 10]) 
 
-CFL = 0.4
+CFL = 0.8
 END_TIME = 60.0
 GAMMA = 1.4
 PR = 0.72
