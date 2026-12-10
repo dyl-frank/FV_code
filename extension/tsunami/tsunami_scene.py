@@ -4,6 +4,9 @@ Window: pvpython tsunami_scene.py                  (plays once, then stays open 
 GUI :  paraview --script=tsunami_scene.py          (then press Play)
 Batch: pvpython tsunami_scene.py --render          (writes frames to output_tsunami/frames/)
        add --still for just one PNG of the final-time state
+Options: --dir RUN_DIR (default output_tsunami), --no-gauges (hide gauge markers and labels),
+         --labels main|all|none (default main: DART buoys and the gauges of the deterministic run;
+         the coastal gauges are too close together to label them all legibly)
 """
 import sys
 from pathlib import Path
@@ -11,7 +14,14 @@ from pathlib import Path
 from paraview.simple import *  # noqa
 
 HERE = Path(__file__).resolve().parent if "__file__" in globals() else Path.cwd()
-PV = HERE / "output_tsunami" / "paraview"
+sys.path.insert(0, str(HERE.parent))
+from tohoku.paths import TSUNAMI_OUT  # noqa: E402  (pathlib only, safe under pvpython)
+
+RUN = Path(sys.argv[sys.argv.index("--dir") + 1]) if "--dir" in sys.argv else TSUNAMI_OUT
+PV = RUN / "paraview"
+SHOW_GAUGES = "--no-gauges" not in sys.argv
+LABELS = sys.argv[sys.argv.index("--labels") + 1] if "--labels" in sys.argv else "main"
+MAIN_LABELS = {"DART21418", "DART21401", "offshore_Sendai", "Fukushima_NPP"}
 BATCH = "--render" in sys.argv or "--still" in sys.argv
 
 # ---------------------------------------------------------------- data
@@ -128,6 +138,43 @@ gd.ColorArrayName = ["POINTS", ""]
 gd.AmbientColor = gd.DiffuseColor = [0.95, 0.95, 0.75]
 gd.Opacity = 0.55
 
+# ---------------------------------------------------------------- gauges: pole + marker + label
+# colour by kind (dark-mode steps of categorical slots 1-3: DART, NOWPHAS, virtual), as in plot_gauges.py
+GAUGE_COLORS = {"DART": [0.200, 0.549, 0.929], "NOWPHAS": [0.906, 0.400, 0.141], "virtual": [0.000, 0.659, 0.533]}
+if SHOW_GAUGES and (PV / "gauges.vtk").exists():
+    poles = LegacyVTKReader(registrationName="gauge_poles", FileNames=[str(PV / "gauge_poles.vtk")])
+    pd_ = Show(poles, view)
+    pd_.ColorArrayName = ["POINTS", ""]
+    pd_.AmbientColor = pd_.DiffuseColor = [0.92, 0.92, 0.92]
+    pd_.LineWidth = 3.0
+    pd_.Opacity = 0.8
+    gauges = LegacyVTKReader(registrationName="gauges", FileNames=[str(PV / "gauges.vtk")])
+    marks = Glyph(registrationName="gauge_markers", Input=gauges, GlyphType="Sphere")
+    marks.ScaleArray = ["POINTS", "No scale array"]
+    marks.ScaleFactor = 22.0
+    marks.GlyphMode = "All Points"
+    md = Show(marks, view)
+    ColorBy(md, ("POINTS", "kind"))
+    lut_g = GetColorTransferFunction("kind")
+    lut_g.InterpretValuesAsCategories = 1
+    lut_g.Annotations = ["0", "DART", "1", "NOWPHAS", "2", "virtual"]
+    lut_g.IndexedColors = sum((GAUGE_COLORS[k] for k in ("DART", "NOWPHAS", "virtual")), [])
+    md.SetScalarBarVisibility(view, False)
+    md.Specular = 0.4
+    import csv
+    with open(PV / "gauges.csv") as fh:
+        for row in csv.DictReader(fh):
+            if LABELS == "none" or (LABELS == "main" and row["name"] not in MAIN_LABELS):
+                continue
+            lab = Text(registrationName=f"label_{row['name']}")
+            lab.Text = row["name"].replace("NOWPHAS_", "").replace("offshore_", "off ").replace("_", " ")
+            ld = Show(lab, view)
+            ld.TextPropMode = "Billboard 3D Text"
+            ld.BillboardPosition = [float(row["x"]), float(row["y"]), float(row["z"]) + 16.0]
+            ld.FontSize = 15
+            ld.Color = [0.94, 0.94, 0.94]                 # text colour; the marker carries the kind
+            ld.Bold = 1
+
 # ---------------------------------------------------------------- annotations
 txt = AnnotateTimeFilter(surface)
 txt.Format = "2011 Tohoku-Oki tsunami   t = {time:.0f} min after rupture"
@@ -142,16 +189,25 @@ tt.WindowLocation = "Lower Right Corner"
 tt.Opacity = 0.7
 
 # ---------------------------------------------------------------- camera: oblique view from the SE
-view.CameraFocalPoint = [-40, 20, -30]
-view.CameraPosition = [230, -700, 400]
+# Placed from the terrain extent, so it fits whatever domain the run used. The direction is the
+# original view direction; ZOOM = camera distance / domain width (smaller = closer).
+ZOOM = 1.9
+terrain.UpdatePipeline()
+x0, x1, y0, y1, _, _ = terrain.GetDataInformation().GetBounds()
+_d = [270.0, -720.0, 430.0]                                     # focal point -> camera
+_n = sum(c * c for c in _d) ** 0.5
+_dist = ZOOM * max(x1 - x0, y1 - y0)
+view.CameraFocalPoint = [0.5 * (x0 + x1) - 0.03 * (x1 - x0), 0.5 * (y0 + y1) + 0.03 * (y1 - y0), -30.0]
+view.CameraPosition = [f + _dist * c / _n for f, c in zip(view.CameraFocalPoint, _d)]
 view.CameraViewUp = [0, 0, 1]
 view.CameraViewAngle = 28
+paraview.simple._DisableFirstRenderCameraReset()               # keep this camera on the first render
 
 RenderAllViews()
 
 # ---------------------------------------------------------------- batch output
 if BATCH:
-    frames = HERE / "output_tsunami" / "frames"
+    frames = RUN / "frames"
     frames.mkdir(exist_ok=True)
     if "--still" in sys.argv:
         scene.AnimationTime = tmax * 0.45

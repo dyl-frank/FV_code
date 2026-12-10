@@ -1,0 +1,22 @@
+\begin{tabular}{p{0.27\linewidth}p{0.31\linewidth}p{0.26\linewidth}c}
+\toprule
+test & what it checks & bug it would catch & result \\
+\midrule
+\footnotesize\ttfamily flux\_consistency & $f^\star(u,u,n)=f(u)n$ for every equation set, Rusanov and HLL, random states and normals & wrong flux term, wrong wave speed used as a flux & pass \\
+\footnotesize\ttfamily flux\_conservation & $f^\star(u^+,u^-,n)=-f^\star(u^-,u^+,-n)$ & left/right states swapped, sign of the dissipation tied to orientation & pass \\
+\footnotesize\ttfamily jacobian\_finite\_difference & $B(u,n)$ against central differences of $f(u)n$ (SWE, Euler, quasi-1D) & wrong Jacobian entry & pass \\
+\footnotesize\ttfamily eigendecomposition & $VV^{-1}=I$ and $B=V\Lambda V^{-1}$ & wrong eigenvector or eigenvalue ordering & pass \\
+\footnotesize\ttfamily scalar\_jacobians & scalar $B=\beta\cdot n$ or $un$ against finite differences & missing factor in a scalar flux & pass \\
+\footnotesize\ttfamily bc\_advection & eq.~(6) for char, dbc, nbc & wrong upwind side in char & pass \\
+\footnotesize\ttfamily bc\_burgers & eq.~(6) for char, dbc, out & wrong boundary wave speed & pass \\
+\footnotesize\ttfamily bc\_shallow\_water & eq.~(6) for in, out, wall & wall removes the tangential velocity & pass \\
+\footnotesize\ttfamily bc\_euler & eq.~(6) for all six gas-dynamics boundary functions, 1D and 2D & wrong prescribed variable & pass \\
+\footnotesize\ttfamily bc\_quasi1d & eq.~(6) for the nozzle subin and subout & area factor applied twice or not at all & pass \\
+\footnotesize\ttfamily time\_integrator\_order & orders 1, 3, 4 of RK1, RK3, RK4 on $q'=-q^2$ & wrong Runge--Kutta coefficient & pass \\
+\footnotesize\ttfamily discrete\_conservation & $\sum_i |K_i|Q_i$ constant to round-off, periodic meshes, 20 steps & two cells computing different fluxes on a shared face & pass \\
+\footnotesize\ttfamily regression\_T1 & T1, 50 cells: stored $L^1$ error to 2\% & any change of accuracy or dissipation & pass \\
+\footnotesize\ttfamily regression\_T8 & T8, 100 cells, $t^\star/2$: stored $L^1$ error to 2\% & wrong shock speed or dissipation & pass \\
+\footnotesize\ttfamily regression\_T14 & T14, 100 cells: stored $L^1$ error to 2\% & error in the Euler flux or HLL speeds & pass \\
+\footnotesize\ttfamily lake\_at\_rest\_T11 & T11, $\epsilon=0$, 200 cells: stored spurious velocity to 2\% & sign or scaling of the bathymetry source & pass \\
+\bottomrule
+\end{tabular}
