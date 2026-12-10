@@ -15,8 +15,6 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
 # \param[out] QR: right face values of the conserved variables, shape (n_vars, *N)
 ##################################################################################
     Q = np.asarray(Q)
-    q_grid = mesh.to_grid(Q)
-
    
     # first-order reconstruction (p=1) is just piecewise constant, so we return cell-centered values
     if p == 1:
@@ -25,6 +23,8 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
         return Q, Q, Q, Q # for 2D, return left, right, bottom, top face values
 
     if p == 2:
+        q_grid = mesh.to_grid(Q)
+
         if slope_method == "minmod":
             slope = minmod
         elif slope_method == "centered":
