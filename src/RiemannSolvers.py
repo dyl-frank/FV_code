@@ -112,18 +112,9 @@ class RiemannSolver:
         full_visc = getattr(claw, "full_viscous", False) and claw.mu > 0.0
         G = self._cell_gradients(Q) if full_visc else None
         
-        x = mesh.cell_centers[0] # cell-centered coordintes
-        dx = mesh.cell_widths[0] # cell widths (dx)
         face_values = Reconstruct.reconstruct(
             Q, mesh, p=self.p, slope_method=self.slope_method,
         )
-
-        if mesh.dim == 1:
-            QL, QR = face_values
-        elif mesh.dim == 2:
-            QL, QR, Qbottom, Qtop = face_values
-        else:
-            raise NotImplementedError("Reconstruction supports only 1D and 2D.")
 
         for f in range(mesh.nfaces):
             nb = mesh.neighbor_cell[f]
@@ -133,23 +124,16 @@ class RiemannSolver:
             # coefficients like beta(x), nu(x) line up with n), then selected by mask.
             i = nb >= 0
             nb_safe = np.where(i, nb, np.arange(mesh.ncells))
-            # Select the reconstruction direction for each Cartesian face.
-            if mesh.dim == 1:
-                qlow, qhigh = QL, QR
-                positive_face = n[0] > 0
-            else:
-                x_face = np.abs(n[0]) > 0.5
-                qlow = np.where(x_face, QL, Qbottom)
-                qhigh = np.where(x_face, QR, Qtop)
-                positive_face = np.where(x_face, n[0], n[1]) > 0
 
-            # Interior cell state and the neighboring cell's opposing face state.
-            qminus = np.where(positive_face, qhigh, qlow)
-            qplus = np.where(
-                positive_face,
-                qlow[:, nb_safe],
-                qhigh[:, nb_safe],
-            )
+            # Interior trace at this cell's local face.
+            qminus = face_values[:, f, :]
+
+            # Neighbor trace at the same physical interface.
+            # Boundary entries use this cell and face as safe placeholders;
+            # the boundary-flux handling below replaces their fluxes.
+            opposing_face = np.where(i, mesh.neighbor_face[f], f)
+            qplus = face_values[:, opposing_face, nb_safe]
+
             face = self._face_coeffs(nb_safe)            # same coefficients on both sides of the face
             flux = self._numerical_flux(qminus, qplus, n, face)           # interior (and periodic) faces
 

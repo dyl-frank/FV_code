@@ -15,14 +15,20 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
 # \param[out] QR: right face values of the conserved variables, shape (n_vars, *N)
 ##################################################################################
     Q = np.asarray(Q)
+
+    shape = (Q.shape[0], mesh.nfaces, mesh.ncells)
    
     # first-order reconstruction (p=1) is just piecewise constant, so we return cell-centered values
     if p == 1:
-        if mesh.dim == 1:
-            return Q, Q # for 1D, return left and right face values
-        return Q, Q, Q, Q # for 2D, return left, right, bottom, top face values
+        return np.broadcast_to(Q[:, None, :], shape).copy() # for 1D, return left and right face values
+
+    if slope_method not in ["minmod", "centered"]:
+        raise ValueError(f"Unknown slope method: {slope_method}")
 
     if p == 2:
+        if not mesh.is_cartesian:
+            return least_squares_faces(Q, mesh, slope_method=slope_method)
+
         q_grid = mesh.to_grid(Q)
 
         if slope_method == "minmod":
@@ -39,7 +45,9 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
         QL = q_grid - (dx/2) * sigmax
 
         if mesh.dim == 1:
-            return mesh.from_grid(QL), mesh.from_grid(QR) # for 1D, return left and right face values
+            return np.stack(
+                [mesh.from_grid(QL), mesh.from_grid(QR)], axis=1
+            )
         
         dy = mesh.to_grid(mesh.cell_widths[1])
         sigmay = slope(q_grid, dy, axis=2)
@@ -47,12 +55,74 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
         Qtop = q_grid + (dy/2) * sigmay
         Qbottom = q_grid - (dy/2) * sigmay
 
-        return mesh.from_grid(QL), mesh.from_grid(QR), mesh.from_grid(Qbottom), mesh.from_grid(Qtop) # for 2D, return left, right, bottom, top face values
+        # Mesh local-face order: left, bottom, right, top.
+        return np.stack(
+            [mesh.from_grid(q) for q in (QL, Qbottom, QR, Qtop)],
+            axis=1,
+        )
 
     else:
         raise NotImplementedError("Reconstruction of order p > 2 is not implemented yet.")
         
     
+
+def least_squares_faces(Q, mesh, slope_method="minmod"):
+    """Least-squares reconstruction with optional componentwise limiting.
+
+    "minmod" scales each component's gradient so all face values stay
+    within the extrema of the cell and its reconstruction stencil.
+    "centered" leaves the least-squares gradient unlimited.
+    """
+    if slope_method not in ("minmod", "centered"):
+        raise ValueError(f"Unknown slope method: {slope_method}")
+
+    faces = np.empty(
+        (Q.shape[0], mesh.nfaces, mesh.ncells),
+        dtype=np.result_type(Q.dtype, np.float64),
+    )
+    for cell in range(mesh.ncells):
+        neighbors = mesh.neighbor_cell[:, cell]
+        neighbors = neighbors[neighbors >= 0]
+
+        # A boundary triangle may have only one face neighbor.
+        # Include a second ring to determine its full gradient.
+        neighbors = np.unique(np.concatenate((
+            neighbors, mesh.neighbor_cell[:, neighbors].ravel()
+        )))
+        neighbors = neighbors[(neighbors >= 0) & (neighbors != cell)]
+
+        A = (mesh.cell_centers[:, neighbors]
+             - mesh.cell_centers[:, cell, None]).T
+        b = (Q[:, neighbors] - Q[:, cell, None]).T
+        gradient, _, rank, _ = np.linalg.lstsq(A, b, rcond=None)
+        if rank < mesh.dim:
+            raise ValueError(f"Insufficient reconstruction stencil for cell {cell}")
+
+        offsets = (mesh.face_centers[:, :, cell]
+                   - mesh.cell_centers[:, cell, None])
+        increments = gradient.T @ offsets
+
+        if slope_method == "minmod":
+            # b contains neighbor-minus-cell differences, shape (nstencil, nvars).
+            lower = np.minimum(0.0, b.min(axis=0))
+            upper = np.maximum(0.0, b.max(axis=0))
+
+            # Each face places a bound on the gradient scaling factor.
+            bounds = np.where(
+                increments > 0.0, upper[:, None], lower[:, None]
+            )
+            ratios = np.ones_like(increments)
+            np.divide(
+                bounds, increments,
+                out=ratios, where=increments != 0.0,
+            )
+            theta = np.clip(ratios.min(axis=1), 0.0, 1.0)
+            increments *= theta[:, None]
+
+        faces[:, :, cell] = Q[:, cell, None] + increments
+
+    return faces
+
 
 def minmod(Q, widths, axis):
 ##################################################################################
