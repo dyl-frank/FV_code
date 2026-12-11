@@ -108,6 +108,7 @@ class Mesh:
         # Cartesian-only information, filled in by build_cartesian_mesh
         self.grid_coords = None
         self.grid_shape = None
+        self.cartesian_axes = False  # Axis-aligned cells; permits Cartesian cutouts.
         self.periodic = False
 
         self._compute_geometry()
@@ -252,7 +253,7 @@ class Mesh:
         """Write the mesh to a .npz file (read back with ``load_mesh``)."""
         contents = dict(element_type=self.element_type, node_coords=self.node_coords,
                         cell_nodes=self.cell_nodes, boundary_labels=self.boundary_labels,
-                        periodic=self.periodic)
+                        periodic=self.periodic, cartesian_axes=self.cartesian_axes)
         if self.is_cartesian:
             for axis, coords in enumerate(self.grid_coords):
                 contents[f"grid_coords_{axis}"] = coords
@@ -266,8 +267,10 @@ def load_mesh(file_name: str | Path) -> Mesh:
         grid_coords = [data[f"grid_coords_{axis}"] for axis in range(data["node_coords"].shape[0])]
         return build_cartesian_mesh(grid_coords, boundary_labels=data["boundary_labels"],
                                     periodic=bool(data["periodic"]))
-    return Mesh(str(data["element_type"]), data["node_coords"], data["cell_nodes"],
+    mesh = Mesh(str(data["element_type"]), data["node_coords"], data["cell_nodes"],
                 boundary_labels=data["boundary_labels"])
+    mesh.cartesian_axes = bool(data["cartesian_axes"]) if "cartesian_axes" in data.files else False
+    return mesh
 
 
 # ====================================================================
@@ -328,6 +331,7 @@ def build_cartesian_mesh(grid_coords: list[np.ndarray],
         boundary_labels = np.repeat(np.arange(1, 2 * dim + 1)[:, None], ncells, axis=1)
 
     mesh = Mesh("hcube", node_coords, cell_nodes, boundary_labels, (neighbor_cell, neighbor_face))
+    mesh.cartesian_axes = True
     mesh.grid_coords = grid_coords
     mesh.grid_shape = tuple(int(n) for n in cells_per_dim)
     mesh.periodic = bool(periodic_flags.any())

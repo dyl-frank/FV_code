@@ -36,9 +36,13 @@ def build_step_mesh(h):
             return 2                      # outflow
         return 3                          # walls: bottom, step, top
 
-    return build_unstructured_mesh("hcube", box.node_coords, box.cell_nodes[:, keep], label)
+    mesh = build_unstructured_mesh("hcube", box.node_coords, box.cell_nodes[:, keep], label)
+    # Removing cells preserves axis alignment, but not a rectangular grid_shape.
+    mesh.cartesian_axes = True
+    return mesh
 
 mesh = build_step_mesh(H)
+assert mesh.cartesian_axes, "P3.18 requires Cartesian reconstruction"
 
 CFL = 0.4
 END_TIME = 3.0
@@ -66,6 +70,7 @@ solver = RiemannSolver(claw, type="hll", p=2,
 timestepper = TimeStepper(claw, solver, type="rk4", cfl=CFL)
 
 timestepper.run(T_end=END_TIME,
-                output_dir=Path("./output"),
-                output_every=0,
-                output_times=[0.5 * END_TIME, END_TIME])
+                output_dir=Path(__file__).resolve().parent / "output",
+                checkpoint=True,
+                output_every=10,
+                output_times=[0.1 * END_TIME, 0.25 * END_TIME, 0.5 * END_TIME, END_TIME])
