@@ -26,45 +26,46 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
         raise ValueError(f"Unknown slope method: {slope_method}")
 
     if p == 2:
-        if not mesh.is_cartesian:
-            return least_squares_faces(Q, mesh, slope_method=slope_method)
-
-        q_grid = mesh.to_grid(Q)
-
-        if slope_method == "minmod":
-            slope = minmod
-        elif slope_method == "centered":
-            slope = centered_slope
-        else:
-            raise ValueError(f"Unknown slope method: {slope_method}")
-
-        dx = mesh.to_grid(mesh.cell_widths[0])
-        sigmax = slope(q_grid, dx, axis=1)
-
-        QR = q_grid + (dx/2) * sigmax
-        QL = q_grid - (dx/2) * sigmax
-
-        if mesh.dim == 1:
-            return np.stack(
-                [mesh.from_grid(QL), mesh.from_grid(QR)], axis=1
-            )
-        
-        dy = mesh.to_grid(mesh.cell_widths[1])
-        sigmay = slope(q_grid, dy, axis=2)
-
-        Qtop = q_grid + (dy/2) * sigmay
-        Qbottom = q_grid - (dy/2) * sigmay
-
-        # Mesh local-face order: left, bottom, right, top.
-        return np.stack(
-            [mesh.from_grid(q) for q in (QL, Qbottom, QR, Qtop)],
-            axis=1,
-        )
+        if mesh.is_cartesian or mesh.cartesian_axes:
+            return cartesian_faces(Q, mesh, slope_method)
+        return least_squares_faces(Q, mesh, slope_method=slope_method)
 
     else:
         raise NotImplementedError("Reconstruction of order p > 2 is not implemented yet.")
         
     
+
+def cartesian_faces(Q, mesh, slope_method="minmod"):
+    """Directional Cartesian slopes using connectivity, including cutout walls.
+
+    Missing neighbors use the cell value (constant extrapolation). Minmod
+    therefore gives zero slope normal to a boundary. Periodic connections
+    are taken directly from the mesh.
+    """
+    faces = np.broadcast_to(
+        Q[:, None, :], (Q.shape[0], mesh.nfaces, mesh.ncells)
+    ).astype(np.result_type(Q.dtype, np.float64), copy=True)
+    cells = np.arange(mesh.ncells)
+    for axis in range(mesh.dim):
+        minus, plus = axis, axis + mesh.dim
+        left = mesh.neighbor_cell[minus]
+        right = mesh.neighbor_cell[plus]
+        left = np.where(left >= 0, left, cells)
+        right = np.where(right >= 0, right, cells)
+        width = mesh.cell_widths[axis]
+        dl = 0.5 * (width + width[left])
+        dr = 0.5 * (width + width[right])
+        a = (Q - Q[:, left]) / dl
+        b = (Q[:, right] - Q) / dr
+        if slope_method == "minmod":
+            slope = np.where(a * b > 0,
+                             np.sign(a) * np.minimum(np.abs(a), np.abs(b)), 0.0)
+        else:
+            slope = (Q[:, right] - Q[:, left]) / (dl + dr)
+        faces[:, minus] -= 0.5 * width * slope
+        faces[:, plus] += 0.5 * width * slope
+    return faces
+
 
 def least_squares_faces(Q, mesh, slope_method="minmod"):
     """Least-squares reconstruction with optional componentwise limiting.
