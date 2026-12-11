@@ -18,7 +18,7 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tohoku import paths, sources                                      # noqa: E402
 from tohoku.constants import BASELINE_FAULT                             # noqa: E402
-from tohoku.gauges import DETERMINISTIC_GAUGES                          # noqa: E402
+from tohoku.gauges import all_gauges                                    # noqa: E402
 from tohoku.model import Domain, TsunamiModel                           # noqa: E402
 from tohoku.vtk_export import export_paraview                           # noqa: E402
 
@@ -82,7 +82,7 @@ def main():
 
     out_dir.mkdir(parents=True, exist_ok=True)
     dom.save_geometry(out_dir / "geometry.npz")
-    model = TsunamiModel(dom, DETERMINISTIC_GAUGES, cfl=args.cfl, bc=args.bc, order=args.order)
+    model = TsunamiModel(dom, all_gauges(), cfl=args.cfl, bc=args.bc, order=args.order)
     model.run(eta0, args.hours, output_dir=out_dir, output_every=args.output_every)
     model.stepper.save_gauges(out_dir / "gauges.npz")
     if not args.no_export:

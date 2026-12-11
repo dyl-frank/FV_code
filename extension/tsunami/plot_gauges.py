@@ -4,8 +4,8 @@
 
 (a) whole region: model domain (and the earlier, smaller domain), epicenter, every gauge;
 (b) zoom on the Tohoku coast, where the NOWPHAS buoys and the virtual gauges are close together.
-Colour and marker shape give the kind of gauge; a black ring marks the gauges of the
-deterministic run (tsunami.py); hollow markers are outside the model domain (not simulated).
+Colour and marker shape give the kind of gauge; a black ring marks the main gauges
+(DETERMINISTIC_GAUGES); hollow markers are outside the model domain (not simulated).
 """
 import argparse
 import sys
@@ -121,7 +121,7 @@ def main():
     # ---- legend and depth scale
     handles = [Line2D([], [], ls="", marker=STYLE[k][1], ms=8, mfc=STYLE[k][0], mec="white", label=KIND_LABELS[k])
                for k in GAUGE_KINDS]
-    handles += [Line2D([], [], ls="", marker="o", ms=14, mfc="none", mec=INK, mew=1.3, label="recorded by the deterministic run"),
+    handles += [Line2D([], [], ls="", marker="o", ms=14, mfc="none", mec=INK, mew=1.3, label="main gauge"),
                 Line2D([], [], ls="", marker="D", ms=7, mfc="white", mec=STYLE["DART"][0], mew=1.6, label="outside the model domain"),
                 Line2D([], [], ls="", marker="*", ms=13, mfc=INK, mec="white", label="epicenter (USGS)")]
     fig.legend(handles=handles, loc="outside lower center", ncols=3, frameon=False, fontsize=8.5)

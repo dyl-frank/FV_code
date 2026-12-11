@@ -27,7 +27,7 @@ START=$(date +%s)
 WALLTIME=${WALLTIME:-43200}      # seconds; keep equal to h_rt above (or to -l h_rt given to qsub)
 MARGIN=${MARGIN:-600}            # stop starting new runs this long before the limit
 
-N=${N:-5000}; RULE=${RULE:-lhs}; DESIGN_SEED=${DESIGN_SEED:-0}; HOURS=${HOURS:-2}; RES=${RES:-3}
+N=${N:-10000}; RULE=${RULE:-lhs}; DESIGN_SEED=${DESIGN_SEED:-0}; HOURS=${HOURS:-2}; RES=${RES:-3}
 ORDER=${ORDER:-1}                # spatial order: 1 = first order, 2 = MUSCL (minmod)
 PMAX=${PMAX:-5}                  # highest PCE degree tried in the analysis (needs N >= 2 x terms: p=5 -> 4004)
 SLOTS=${NSLOTS:-24}
