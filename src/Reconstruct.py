@@ -11,7 +11,7 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
 # \param[in] Q: cell-centered values of the conserved variables, shape (n_vars, *N)
 # \param[in] mesh: mesh object containing cell widths and heights
 # \param[in] p: degree of the polynomial used for reconstruction
-# \param[in] slope_method: "minmod" (default) or "unlim_MUSCL" (unlimited slopes)
+# \param[in] slope_method: "minmod" (default), "superbee", or "unlim_MUSCL"
 # \param[out] QL: left face values of the conserved variables, shape (n_vars, *N)
 # \param[out] QR: right face values of the conserved variables, shape (n_vars, *N)
 ##################################################################################
@@ -23,7 +23,7 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
     if p == 1:
         return np.broadcast_to(Q[:, None, :], shape).copy() # for 1D, return left and right face values
 
-    if slope_method not in ["minmod", "unlim_MUSCL"]:
+    if slope_method not in ["minmod", "superbee", "unlim_MUSCL"]:
         raise ValueError(f"Unknown slope method: {slope_method}")
 
     if p == 2:
@@ -43,8 +43,8 @@ def cartesian_faces(Q, mesh, slope_method="minmod"):
     """Directional Cartesian slopes using connectivity, including cutout walls.
 
     Missing neighbors use the cell value (constant extrapolation). Minmod
-    therefore gives zero slope normal to a boundary. Periodic connections
-    are taken directly from the mesh.
+    and Superbee therefore give zero slope normal to a boundary. Periodic
+    connections are taken directly from the mesh.
     """
     faces = np.broadcast_to(
         Q[:, None, :], (Q.shape[0], mesh.nfaces, mesh.ncells)
@@ -64,6 +64,17 @@ def cartesian_faces(Q, mesh, slope_method="minmod"):
         if slope_method == "minmod":
             slope = np.where(a * b > 0,
                              np.sign(a) * np.minimum(np.abs(a), np.abs(b)), 0.0)
+        elif slope_method == "superbee":
+            # sigma = phi(a / b) * b, evaluated without division so b=0 is safe.
+            # phi(r) = max(0, min(1, 2*r), min(2, r)).
+            slope = np.where(
+                a * b > 0,
+                np.sign(a) * np.maximum(
+                    np.minimum(2.0 * np.abs(a), np.abs(b)),
+                    np.minimum(np.abs(a), 2.0 * np.abs(b)),
+                ),
+                0.0,
+            )
         else:
             slope = (Q[:, right] - Q[:, left]) / (dl + dr)
         faces[:, minus] -= 0.5 * width * slope
