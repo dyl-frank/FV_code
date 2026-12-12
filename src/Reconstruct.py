@@ -11,6 +11,7 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
 # \param[in] Q: cell-centered values of the conserved variables, shape (n_vars, *N)
 # \param[in] mesh: mesh object containing cell widths and heights
 # \param[in] p: degree of the polynomial used for reconstruction
+# \param[in] slope_method: "minmod" (default) or "unlim_MUSCL" (unlimited slopes)
 # \param[out] QL: left face values of the conserved variables, shape (n_vars, *N)
 # \param[out] QR: right face values of the conserved variables, shape (n_vars, *N)
 ##################################################################################
@@ -22,13 +23,16 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
     if p == 1:
         return np.broadcast_to(Q[:, None, :], shape).copy() # for 1D, return left and right face values
 
-    if slope_method not in ["minmod", "centered"]:
+    if slope_method not in ["minmod", "unlim_MUSCL"]:
         raise ValueError(f"Unknown slope method: {slope_method}")
 
     if p == 2:
         if mesh.is_cartesian or mesh.cartesian_axes:
             return cartesian_faces(Q, mesh, slope_method)
-        return least_squares_faces(Q, mesh, slope_method=slope_method)
+        raise NotImplementedError(
+            "Second-order reconstruction requires a Cartesian mesh; "
+            "use p=1 for unstructured meshes."
+        )
 
     else:
         raise NotImplementedError("Reconstruction of order p > 2 is not implemented yet.")
@@ -67,64 +71,6 @@ def cartesian_faces(Q, mesh, slope_method="minmod"):
     return faces
 
 
-def least_squares_faces(Q, mesh, slope_method="minmod"):
-    """Least-squares reconstruction with optional componentwise limiting.
-
-    "minmod" scales each component's gradient so all face values stay
-    within the extrema of the cell and its reconstruction stencil.
-    "centered" leaves the least-squares gradient unlimited.
-    """
-    if slope_method not in ("minmod", "centered"):
-        raise ValueError(f"Unknown slope method: {slope_method}")
-
-    faces = np.empty(
-        (Q.shape[0], mesh.nfaces, mesh.ncells),
-        dtype=np.result_type(Q.dtype, np.float64),
-    )
-    for cell in range(mesh.ncells):
-        neighbors = mesh.neighbor_cell[:, cell]
-        neighbors = neighbors[neighbors >= 0]
-
-        # A boundary triangle may have only one face neighbor.
-        # Include a second ring to determine its full gradient.
-        neighbors = np.unique(np.concatenate((
-            neighbors, mesh.neighbor_cell[:, neighbors].ravel()
-        )))
-        neighbors = neighbors[(neighbors >= 0) & (neighbors != cell)]
-
-        A = (mesh.cell_centers[:, neighbors]
-             - mesh.cell_centers[:, cell, None]).T
-        b = (Q[:, neighbors] - Q[:, cell, None]).T
-        gradient, _, rank, _ = np.linalg.lstsq(A, b, rcond=None)
-        if rank < mesh.dim:
-            raise ValueError(f"Insufficient reconstruction stencil for cell {cell}")
-
-        offsets = (mesh.face_centers[:, :, cell]
-                   - mesh.cell_centers[:, cell, None])
-        increments = gradient.T @ offsets
-
-        if slope_method == "minmod":
-            # b contains neighbor-minus-cell differences, shape (nstencil, nvars).
-            lower = np.minimum(0.0, b.min(axis=0))
-            upper = np.maximum(0.0, b.max(axis=0))
-
-            # Each face places a bound on the gradient scaling factor.
-            bounds = np.where(
-                increments > 0.0, upper[:, None], lower[:, None]
-            )
-            ratios = np.ones_like(increments)
-            np.divide(
-                bounds, increments,
-                out=ratios, where=increments != 0.0,
-            )
-            theta = np.clip(ratios.min(axis=1), 0.0, 1.0)
-            increments *= theta[:, None]
-
-        faces[:, :, cell] = Q[:, cell, None] + increments
-
-    return faces
-
-
 def minmod(Q, widths, axis):
 ##################################################################################
 # \param[in] Q: cell-centered values of the conserved variables, shape (n_vars, *N)
@@ -148,8 +94,8 @@ def minmod(Q, widths, axis):
     )
 
 
-def centered_slope(Q, widths, axis):
-    """Unlimited centered slopes using periodic neighbors along a grid axis."""
+def unlim_MUSCL_slope(Q, widths, axis):
+    """Unlimited MUSCL slopes using periodic neighbors along a grid axis."""
     spatial_axis = axis - 1
     d_minus = 0.5 * (widths + np.roll(widths, 1, axis=spatial_axis))
     d_plus = 0.5 * (widths + np.roll(widths, -1, axis=spatial_axis))
