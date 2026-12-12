@@ -34,7 +34,8 @@ from convergence import convergence_study
 G = 1.0
 H_L, H_R = 3.0, 1.0
 END_TIME = 2.0
-LEVELS = [100, 200, 400, 800, 1600]
+LEVELS = [100, 200, 400]          # starting levels; refined further until the order settles
+ADAPT = dict(order_tol=0.05, max_levels=8, max_ncells=12800)
 OUT = Path(__file__).resolve().parent / "convergence"
 
 C_L = np.sqrt(G * H_L)
@@ -75,5 +76,5 @@ def make_build(p):
 if __name__ == "__main__":
     print(f"middle state H_m = {H_M:.6f}, u_m = {U_M:.6f}, shock speed = {S_SHOCK:.6f}")
     for p, label in ((1, "T10_first_order"), (2, "T10_minmod")):
-        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT,
+        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT, **ADAPT,
                           dt_over_h=0.4 / MAX_SPEED)
