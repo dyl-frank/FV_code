@@ -29,6 +29,9 @@ def observed_order(errors, h):
 
 def fitted_order(errors, h):
     """Least-squares slope of log(error) vs log(h) over all levels."""
+    errors, h = np.asarray(errors), np.asarray(h)
+    if not (np.isfinite(errors).all() and (errors > 0).all()):
+        return float("nan")
     return float(np.polyfit(np.log(h), np.log(errors), 1)[0])
 
 
@@ -43,7 +46,8 @@ def exact_cell_averages(exact, t, mesh, n_vars, n_quad=3):
     """Exact solution averaged over each cell, shape (n_vars, ncells).
 
     Tensor Gauss-Legendre quadrature on Cartesian meshes, cell centers otherwise
-    (or if n_quad <= 1).
+    (or if n_quad <= 1). In 1D, optional ``exact.breakpoints(t)`` wave
+    locations split the quadrature into smooth pieces.
     """
     if mesh.grid_coords is None or n_quad <= 1:
         return _as_vars(exact(t, *mesh.cell_centers), n_vars, mesh.ncells)
@@ -54,6 +58,23 @@ def exact_cell_averages(exact, t, mesh, n_vars, n_quad=3):
     idx = np.indices(mesh.grid_shape).reshape(mesh.dim, -1, order="F")
     lo = np.array([g[i] for g, i in zip(mesh.grid_coords, idx)])          # (d, ncells)
     dx = np.array([np.diff(g)[i] for g, i in zip(mesh.grid_coords, idx)])
+
+    # Optional known 1D wave locations: integrate each smooth piece separately.
+    # Whole-cell Gauss rules otherwise misrepresent a shock inside a cell.
+    if mesh.dim == 1 and hasattr(exact, "breakpoints"):
+        cuts = np.sort(np.unique(np.asarray(exact.breakpoints(t), dtype=float)))
+        if not np.isfinite(cuts).all():
+            raise ValueError("exact-solution breakpoints must be finite")
+        cuts = cuts[(cuts > mesh.grid_coords[0][0]) & (cuts < mesh.grid_coords[0][-1])]
+        edges = np.r_[mesh.grid_coords[0][0], cuts, mesh.grid_coords[0][-1]]
+        avg = np.zeros((n_vars, mesh.ncells))
+        for left, right in zip(edges[:-1], edges[1:]):
+            lower = np.maximum(lo[0], left)
+            width = np.maximum(0.0, np.minimum(lo[0] + dx[0], right) - lower)
+            for point, weight in zip(xi, w):
+                values = _as_vars(exact(t, lower + point * width), n_vars, mesh.ncells)
+                avg += weight * values * (width / dx[0])
+        return avg
 
     avg = np.zeros((n_vars, mesh.ncells))
     for q in np.ndindex(*(n_quad,) * mesh.dim):
@@ -111,7 +132,7 @@ def convergence_study(build, exact, T_end, levels, *,
     out_dir.mkdir(parents=True, exist_ok=True)
 
     res = {"n": levels, "h": [], "ncells": [], "x": [], "Q": [], "Q_exact": [],
-           "errors": {k: [] for k in NORMS}}
+           "errors": {k: [] for k in NORMS}, "failed_levels": []}
 
     for n in levels:
         stepper = build(n)
@@ -133,6 +154,10 @@ def convergence_study(build, exact, T_end, levels, *,
         Q = np.asarray(claw.Q, dtype=float)
         Q_ex = exact_cell_averages(exact, t_final, mesh, claw.n_vars, n_quad)
         errs = error_norms(Q, Q_ex, mesh.cell_volumes)
+        if not (np.isfinite(Q).all() and all(np.isfinite(v).all() for v in errs.values())):
+            res["failed_levels"].append(n)
+            errs = {k: np.full(claw.n_vars, np.nan) for k in NORMS}
+            print(f"[{name}] FAILED at n={n}: non-finite state or error; order unavailable", flush=True)
 
         res["h"].append(h)
         res["ncells"].append(mesh.ncells)
@@ -171,6 +196,8 @@ def convergence_study(build, exact, T_end, levels, *,
 # ====================================================================
 def format_table(res, name="problem"):
     lines = [f"Convergence study: {name}   (t = {res['T_end']:.6g})"]
+    if res.get("failed_levels"):
+        lines.append(f"FAILED: non-finite state/error at levels {res['failed_levels']}; nan means unavailable.")
     for i, var in enumerate(res["var_names"]):
         lines.append(f"\nvariable {var}")
         head = f"{'n':>7} {'ncells':>9} {'h':>11}" + "".join(f" {k + ' err':>12} {'order':>7}" for k in NORMS)
@@ -188,15 +215,34 @@ def format_table(res, name="problem"):
     return "\n".join(lines) + "\n"
 
 
+def latex_variable(var, var_names):
+    """Typeset conserved component names, omitting the velocity index in 1D."""
+    if var == "rho":
+        return r"$\rho$"
+    if var == "rhoE":
+        return r"$\rho E$"
+    if var.startswith("rho_v") and var[5:].isdigit():
+        index = "" if sum(v.startswith("rho_v") for v in var_names) == 1 else "_{" + var[5:] + "}"
+        return r"$\rho v" + index + "$"
+    return r"$\mathrm{" + var.replace("_", r"\_") + "}$"
+
+
 def format_latex(res, name="problem"):
     """One booktabs table per variable, ready to \\input into the report."""
     sub = {"L1": "1", "L2": "2", "Linf": r"\infty"}
     header = r"$n$ & $h$ & " + " & ".join(r"$\|e\|_{" + sub[k] + "}$ & order" for k in NORMS) + r" \\"
+    multi = len(res["var_names"]) > 1
+    if multi:
+        header = "var. & " + header
     out = []
+    if res.get("failed_levels"):
+        out.append(f"% FAILED: non-finite state/error at levels {res['failed_levels']}; nan means unavailable.")
     for i, var in enumerate(res["var_names"]):
-        out += [r"\begin{tabular}{rr" + "rr" * len(NORMS) + "}", r"\toprule", header, r"\midrule"]
+        out += [r"\begin{tabular}{" + ("l" if multi else "") + "rr" + "rr" * len(NORMS) + "}", r"\toprule", header, r"\midrule"]
         for j, n in enumerate(res["n"]):
             cells = [f"{n}", f"{res['h'][j]:.3e}"]
+            if multi:
+                cells.insert(0, latex_variable(var, res["var_names"]) if j == 0 else "")
             for k in NORMS:
                 cells += [f"{res['errors'][k][j, i]:.3e}",
                           "--" if j == 0 else f"{res['order'][k][j - 1, i]:.2f}"]
@@ -212,6 +258,9 @@ def plot_convergence(res, name="problem", save=None):
     n_vars = len(res["var_names"])
     fig, axes = plt.subplots(1, n_vars, figsize=(5.5 * n_vars, 4.5), squeeze=False)
     for i, ax in enumerate(axes[0]):
+        if res.get("failed_levels"):
+            ax.text(0.5, 0.5, f"Failed levels: {res['failed_levels']}\nNon-finite state/error; orders unavailable there",
+                    transform=ax.transAxes, ha="center", va="center", fontsize=8)
         for k, marker in zip(NORMS, "osd"):
             e = res["errors"][k][:, i]
             ax.loglog(h, e, marker + "-", label=f"{k} (fit {res['fit'][k][i]:.2f})")
@@ -240,6 +289,9 @@ def plot_solutions(res, name="problem", save=None):
         colors = plt.cm.viridis(np.linspace(0, 0.9, len(res["n"])))
         for i, ax in enumerate(axes[0]):
             for j, c in enumerate(colors):
+                if res["n"][j] in res.get("failed_levels", []):
+                    ax.plot([], [], color=c, label=f"n = {res['n'][j]}: FAILED")
+                    continue
                 x = res["x"][j][0]
                 o = np.argsort(x)
                 ax.plot(x[o], res["Q"][j][i, o], "o", ms=2.5, color=c,
@@ -254,6 +306,9 @@ def plot_solutions(res, name="problem", save=None):
         Q, Qe = res["Q"][-1][0], res["Q_exact"][-1][0]
         fig, axes = plt.subplots(1, 3, figsize=(15, 4.5))
         for ax, data, title in zip(axes, (Q, Qe, Q - Qe), ("numerical", "exact", "error")):
+            if not np.isfinite(data).all():
+                ax.text(0.5, 0.5, "FAILED: non-finite state/error", transform=ax.transAxes, ha="center")
+                continue
             tc = ax.tricontourf(x, y, data, levels=30)
             fig.colorbar(tc, ax=ax)
             ax.set(xlabel="$x_1$", ylabel="$x_2$", aspect="equal",
