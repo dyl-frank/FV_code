@@ -42,9 +42,11 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
 def cartesian_faces(Q, mesh, slope_method="minmod"):
     """Directional Cartesian slopes using connectivity, including cutout walls.
 
-    Missing neighbors use the cell value (constant extrapolation). Minmod
-    and Superbee therefore give zero slope normal to a boundary. Periodic
-    connections are taken directly from the mesh.
+    Unlimited MUSCL uses a three-point one-sided derivative at physical
+    boundaries, with actual center distances on nonuniform meshes. It falls
+    back to a two-point derivative when only two cells are available, or zero
+    for an isolated cell. Minmod and Superbee retain constant extrapolation
+    at missing neighbors. Periodic connections come directly from the mesh.
     """
     faces = np.broadcast_to(
         Q[:, None, :], (Q.shape[0], mesh.nfaces, mesh.ncells)
@@ -77,6 +79,29 @@ def cartesian_faces(Q, mesh, slope_method="minmod"):
             )
         else:
             slope = (Q[:, right] - Q[:, left]) / (dl + dr)
+            for inward, opposite, direction in ((plus, minus, 1.0),
+                                                 (minus, plus, -1.0)):
+                boundary = ((mesh.neighbor_cell[opposite] < 0) &
+                            (mesh.neighbor_cell[inward] >= 0))
+                indices = cells[boundary]
+                if indices.size == 0:
+                    continue
+                first = mesh.neighbor_cell[inward, indices]
+                h1 = 0.5 * (width[indices] + width[first])
+                first_slope = (Q[:, first] - Q[:, indices]) / (direction * h1)
+                slope[:, indices] = first_slope
+                second = mesh.neighbor_cell[inward, first]
+                available = second >= 0
+                if available.any():
+                    h2 = 0.5 * (width[first[available]] + width[second[available]])
+                    second_slope = (Q[:, second[available]] - Q[:, first[available]]) / (direction * h2)
+                    # Derivative at the boundary cell center of the quadratic
+                    # through that center and the next two inward centers.
+                    slope[:, indices[available]] = (
+                        first_slope[:, available]
+                        - h1[available] * (second_slope - first_slope[:, available])
+                        / (h1[available] + h2)
+                    )
         faces[:, minus] -= 0.5 * width * slope
         faces[:, plus] += 0.5 * width * slope
     return faces
