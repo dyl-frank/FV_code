@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "src"))
 from CLAW import LinearAdvectionDiffusion
 from mesh import build_cartesian_mesh
 from RiemannSolvers import RiemannSolver

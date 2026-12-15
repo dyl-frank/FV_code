@@ -16,7 +16,7 @@ CASES = {
     "T7": dict(levels=(25, 50, 100, 200), parameters=(0.001,), end_time=4.0,
                cfl=0.4, flux="rusanov", slope="minmod", field="q"),
     "T23": dict(levels=(10, 20, 40, 80), parameters=(100, 1000), end_time=60.0,
-                cfl=0.8, flux="hll", slope="unlim_MUSCL", field="u_x"),
+                cfl=0.8, flux="hll", slope="unlim_MUSCL", field="speed"),
     "T24": dict(levels=(10, 20, 40, 80), parameters=(1000, 10000), end_time=40.0,
                 cfl=0.4, flux="hll", slope="minmod", field="u_x"),
 }

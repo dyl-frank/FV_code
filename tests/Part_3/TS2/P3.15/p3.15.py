@@ -15,7 +15,8 @@ Assumed interface: Euler(mesh, gamma=...) with q = [rho, rho v, rho E]; boundary
 given in primitive variables, (name, (rho_b, v_b, P_b)).
 """
 
-mesh = build_1d_cartesian_mesh(np.linspace(-5.0, 5.0, 2001))   # not periodic
+# Coarsest passing output check: 250 -> 500 cells, |delta J|/|J| = 0.1637%.
+mesh = build_1d_cartesian_mesh(np.linspace(-5.0, 5.0, 500 + 1))   # not periodic
 
 CFL = 0.4
 END_TIME = 1.8

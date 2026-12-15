@@ -9,6 +9,8 @@ Twenty simulations total: T7 at nu=.001, T23 at Re=100/1000, and T24 at
 Re=1000/10000. T24 retains exponential wall clustering (stretch=3).
 Save results, settings, and individual run logs under TS5/refinement/.
 Then generate contour plots in TS5/figures/ with a shared scale across meshes.
+P24 compares speed on [0, 0.3] x [0, 0.1] in four rows by two Re columns;
+--plot-only T24 plots available completed results even while other runs continue.
 The full 2D suite can take substantial time, especially the finest T24 grids.
 --end-time permits a short smoke run; use --out-dir to keep it separate.
 """
@@ -132,6 +134,7 @@ def main(argv=None):
     if args.list:
         print(f"{total} simulations; no simulations run")
         return 0
+    failed = False
     if not args.plot_only:
         results = []
         args.out_dir.mkdir(parents=True, exist_ok=True)
@@ -147,8 +150,9 @@ def main(argv=None):
                         writer.writerows(results)
         if any(row["status"] == "FAIL" for row in results):
             print("Some runs failed; inspect the per-run logs.", file=sys.stderr)
-            return 1
-        print(f"Completed {total} requested simulations.", flush=True)
+            failed = True
+        else:
+            print(f"Completed {total} requested simulations.", flush=True)
     if not args.no_plots:
         command = [sys.executable, str(HERE / "plot_ts5.py"), *cases,
                    "--input-dir", str(args.out_dir.resolve()), "--output-dir", str(args.plot_dir.resolve())]
@@ -156,8 +160,9 @@ def main(argv=None):
             command += ["--levels", *map(str, args.levels)]
         if args.end_time is not None:
             command += ["--end-time", str(args.end_time)]
-        return subprocess.run(command, cwd=HERE).returncode
-    return 0
+        plot_status = subprocess.run(command, cwd=HERE).returncode
+        return plot_status or int(failed)
+    return int(failed)
 
 
 if __name__ == "__main__":

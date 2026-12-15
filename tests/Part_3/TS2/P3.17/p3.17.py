@@ -15,7 +15,9 @@ Assumed interface: Euler(mesh, gamma=...) with q = [rho, rho v1, rho v2, rho E];
 conditions given in primitive variables, (name, (rho_b, v_b, P_b)) or (name, None).
 """
 
-mesh = build_uniform_cartesian_mesh([0.0, 0.0], [1.0, 1.0], [200, 200])   # not periodic
+# Coarsest passing output check: 50^2 -> 100^2 cells, |delta J|/|J| = 0.4717%.
+# The relative L1 field change on this pair is still 1.1100%.
+mesh = build_uniform_cartesian_mesh([0.0, 0.0], [1.0, 1.0], [100, 100])   # not periodic
 
 CFL = 0.4
 END_TIME = 0.25

@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "src"))
 from CLAW import NavierStokes   # NOTE: not implemented in src/CLAW.py yet
 from mesh import build_cartesian_mesh
 from RiemannSolvers import RiemannSolver
@@ -64,13 +64,13 @@ for re in reynolds_numbers:
     claw.set_initial_condition(ic)
 
     solver = RiemannSolver(claw, type="hll",
-                           bc={1: ("subin", (RHO_INF, V_INF, P_INF)),
+                           bc={1: ("subin", (RHO_INF, *V_INF)),
                                2: ("slipwall", None),
                                3: ("stickwall", [0.0, 0.0]),
-                               4: ("subout", (RHO_INF, V_INF, P_INF))})
+                               4: ("subout", P_INF)})
 
     timestepper = TimeStepper(claw, solver, type="rk4", cfl=CFL)
 
     timestepper.run(T_end=END_TIME,
                     output_dir=Path(f"./output.RE.{re}"),
-                    output_every=2000)
+                    output_every=100)
