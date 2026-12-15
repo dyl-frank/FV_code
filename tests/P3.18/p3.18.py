@@ -58,7 +58,7 @@ ic = lambda x1, x2: primitive_to_conservative(RHO_INF * np.ones_like(x1), V_INF[
 claw = Euler(mesh, gamma=GAMMA)
 claw.set_initial_condition(ic)
 
-solver = RiemannSolver(claw, type="hll",
+solver = RiemannSolver(claw, type="hll", p=1,
                        bc={1: ("supin", (RHO_INF, V_INF, P_INF)),
                            2: ("supout", None),
                            3: ("slipwall", None)})
@@ -67,5 +67,5 @@ timestepper = TimeStepper(claw, solver, type="rk4", cfl=CFL)
 
 timestepper.run(T_end=END_TIME,
                 output_dir=Path("./output"),
-                output_every=0,
+                output_every=1,
                 output_times=[0.5 * END_TIME, END_TIME])

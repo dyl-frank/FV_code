@@ -48,22 +48,32 @@ Import this module and swap the two classes in.
     solver = FastRiemannSolver(claw, type="rusanov", bc={...}, p=1)   # same arguments as RiemannSolver
     stepper = FastTimeStepper(claw, solver, type="rk4", cfl=0.4) # same arguments as TimeStepper
 
-Unsupported claws / fluxes (e.g. "roe") fall back to the NumPy implementation automatically.
-The kernel snapshots claw.nu, claw.beta and the bc dict when the solver is constructed.
+Completion (same assistant, Dec 2026, at the author's request): every law in CLAW.py (now also
+NavierStokes, Euler and QuasiOneDEuler with all their boundary conditions), slope_method="centered", face-averaged beta for a velocity field that varies in space, and
+the eq. (73) time step. FastTimeStepper.dt_rule = "min_width" keeps the earlier time step
+(cfl * min h / S), which the tsunami model uses. Checked: tests in run_tests.py compare every
+path with NumPy; the shallow-water results are bit-identical to the previous version.
+
+A claw class that overrides a flux, source or boundary method falls back to NumPy, as does p=2 on
+a non-Cartesian mesh. Second order on a non-periodic mesh differs from NumPy next to the boundary
+(zero slope here, periodic wrap-around there).
+The kernel snapshots claw.nu, claw.beta, claw.mu and the bc dict when the solver is constructed.
 """
 import numpy as np
 from numba import njit, prange, get_num_threads
 
-from CLAW import LinearAdvectionDiffusion, Burgers, ShallowWater
+from CLAW import (LinearAdvectionDiffusion, Burgers, ShallowWater, NavierStokes, Euler,
+                  QuasiOneDEuler)
 from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper
 
 # ====================================================================
 # NUMBA KERNELS
-# Supports LinearAdvectionDiffusion (kind 0), Burgers (kind 1) and ShallowWater (kind 2)
-# with the Rusanov and HLL fluxes. One pass over the cells, no temporaries.
+# LinearAdvectionDiffusion (kind 0), Burgers (kind 1), ShallowWater (kind 2) and the gas
+# dynamics equations (kind 3, their own kernel further down) with the Rusanov and HLL
+# fluxes. One pass over the cells, no temporaries.
 # ====================================================================
-LIN, BURG, SWE = 0, 1, 2
+LIN, BURG, SWE, GAS = 0, 1, 2, 3
 RUSANOV, HLL = 0, 1
 RHO_MIN = 1e-12
 
@@ -72,6 +82,7 @@ BC_CODES = {
     LIN: {"dbc": 1, "char": 2, "nbc": 3},
     BURG: {"dbc": 1, "char": 2, "out": 3},
     SWE: {"in": 1, "out": 2, "wall": 3, "flather": 4},
+    GAS: {"supin": 1, "supout": 2, "subin": 3, "subout": 4, "slipwall": 5, "stickwall": 6},
 }
 
 
@@ -193,13 +204,13 @@ def _rhs_body(Q, nb, normals, areas, vols, nu, beta, kind, scheme, viscous, bc_c
                 ql[v] = Q[v, c]
                 acc[v] = 0.0
             for f in range(nfaces):
+                j = nb[f, c]
                 bn = 0.0
                 for k in range(d):
                     n[k] = normals[k, f, c]
-                    if kind == 0:
-                        bn += beta[k, c] * n[k]
+                    if kind == 0:                        # one velocity per face, shared by both cells
+                        bn += (0.5 * (beta[k, c] + beta[k, j]) if j >= 0 else beta[k, c]) * n[k]
                 hl = vols[c] / areas[f, c]
-                j = nb[f, c]
                 if j >= 0:
                     if order2:                                       # face values of both cells
                         hr2 = 0.5 * vols[j] / areas[f, j]
@@ -305,6 +316,7 @@ def _rhs_swe_rus_v_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_bo
 def _rhs_swe_hll_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 1, False, bc, bv, nch, True, sg)
 @njit(**_P)
 def _rhs_swe_hll_v_2(Q, nb, nr, ar, vo, nu, be, bc, bv, nch, sg): return _rhs_body(Q, nb, nr, ar, vo, nu, be, 2, 1, True, bc, bv, nch, True, sg)
+
 
 
 _RHS_KERNELS = {
@@ -414,6 +426,346 @@ def slope_kernel(Q, ref, nb, normals, areas, vols, kind):
     return sig
 
 
+# ====================================================================
+# GAS DYNAMICS (NavierStokes, Euler, QuasiOneDEuler): q = [rho, rho v, rho E]
+# ====================================================================
+@njit(cache=True)
+def _gas_flux(q, n, d, gam, out):
+    """Inviscid flux . n -> out; returns (v . n, sound speed, pressure)."""
+    r = max(q[0], RHO_MIN)
+    vn = 0.0
+    mv = 0.0
+    momn = 0.0
+    for k in range(d):
+        v = q[1 + k] / r
+        vn += v * n[k]
+        mv += q[1 + k] * v
+        momn += q[1 + k] * n[k]
+    P = (gam - 1.0) * (q[d + 1] - 0.5 * mv)
+    out[0] = momn
+    for i in range(d):
+        out[1 + i] = q[1 + i] * vn + P * n[i]
+    out[d + 1] = (q[d + 1] + P) * vn
+    return vn, np.sqrt(max(gam * P / r, 0.0)), P
+
+
+@njit(cache=True)
+def _gas_numflux(scheme, ql, qr, n, d, gam, fl, fr, out):
+    """Numerical flux (0 Rusanov, 1 HLL) -> out."""
+    m = d + 2
+    vnl, cl, _ = _gas_flux(ql, n, d, gam, fl)
+    vnr, cr, _ = _gas_flux(qr, n, d, gam, fr)
+    if scheme == 0:
+        s = max(abs(vnl - cl), abs(vnl + cl), abs(vnr - cr), abs(vnr + cr))
+        for v in range(m):
+            out[v] = 0.5 * (fl[v] + fr[v]) - 0.5 * s * (qr[v] - ql[v])
+    else:
+        s1 = min(vnl - cl, vnr - cr)
+        s2 = max(vnl + cl, vnr + cr)
+        den = s2 - s1
+        if den == 0.0:
+            den = 1.0
+        for v in range(m):
+            if s1 >= 0.0:
+                out[v] = fl[v]
+            elif s2 <= 0.0:
+                out[v] = fr[v]
+            else:
+                out[v] = (s2 * fl[v] - s1 * fr[v] + s1 * s2 * (qr[v] - ql[v])) / den
+
+
+@njit(cache=True)
+def _gas_qb(code, q, n, data, A, d, gam, out):
+    """Boundary state q^B (see NavierStokes / QuasiOneDEuler.q_boundary). data = [rho, v, P];
+    A = duct area (1 except quasi-1D, where the interior q already carries it)."""
+    r = max(q[0], RHO_MIN)
+    mv = 0.0
+    vn = 0.0
+    for k in range(d):
+        v = q[1 + k] / r
+        mv += q[1 + k] * v
+        vn += v * n[k]
+    P = (gam - 1.0) * (q[d + 1] - 0.5 * mv)
+    if code == 2:                                            # supout
+        for i in range(d + 2):
+            out[i] = q[i]
+        return
+    rho = q[0]
+    scale = 1.0
+    if code == 1 or code == 3 or code == 7:                  # supin, subin, quasi-1D subin
+        rho = data[0]
+        if code != 3:                                        # (subin keeps the interior pressure)
+            P = data[d + 1]
+        scale = A
+    elif code == 4:                                          # subout
+        P = A * data[d + 1]
+    v2 = 0.0
+    for k in range(d):
+        if code == 1 or code == 3 or code == 6:
+            v = data[1 + k]
+        elif code == 5:
+            v = q[1 + k] / r - vn * n[k]
+        else:
+            v = q[1 + k] / r
+        out[1 + k] = rho * v
+        v2 += v * v
+    out[0] = rho
+    out[d + 1] = P / (gam - 1.0) + 0.5 * rho * v2
+    for i in range(d + 2):
+        out[i] = scale * out[i]
+
+
+@njit(cache=True)
+def _stress_heat(u, g, d, mu, Pr, gam, varpi, pi):
+    """Shear stress varpi (d, d) and heat flux pi (d,) from u and its gradient g (m, d)."""
+    r = max(u[0], RHO_MIN)
+    E = u[d + 1] / r
+    v2 = 0.0
+    for i in range(d):
+        v2 += (u[1 + i] / r) * (u[1 + i] / r)
+    div = 0.0
+    for i in range(d):
+        for j in range(d):
+            varpi[i, j] = (g[1 + i, j] - (u[1 + i] / r) * g[0, j]) / r
+        div += varpi[i, i]
+    for i in range(d):
+        for j in range(i, d):
+            s = mu * (varpi[i, j] + varpi[j, i])
+            if i == j:
+                s -= mu * 2.0 / 3.0 * div
+            varpi[i, j] = s
+            varpi[j, i] = s
+    for j in range(d):
+        vg = 0.0
+        for i in range(d):
+            vg += (u[1 + i] / r) * g[1 + i, j]
+        pi[j] = -gam * mu / Pr * (g[d + 1, j] - vg - (E - v2) * g[0, j]) / r
+
+
+@njit(parallel=True, cache=True)
+def gas_gradient_kernel(Q, nb, normals, areas, vols, bc_code, bdata, A, gam, nchunk):
+    """Green-Gauss gradients (m, d, ncells), boundary faces using q^B."""
+    m, ncells = Q.shape
+    nfaces, d = nb.shape[0], normals.shape[0]
+    G = np.zeros((m, d, ncells))
+    chunk = (ncells + nchunk - 1) // nchunk
+    for ci in prange(nchunk):
+        q = np.empty(m)
+        qf = np.empty(m)
+        n = np.empty(d)
+        for c in range(ci * chunk, min(ncells, (ci + 1) * chunk)):
+            for v in range(m):
+                q[v] = Q[v, c]
+            for f in range(nfaces):
+                j = nb[f, c]
+                for k in range(d):
+                    n[k] = normals[k, f, c]
+                if bc_code[f, c] > 0:
+                    _gas_qb(bc_code[f, c], q, n, bdata[f, c], A[c], d, gam, qf)
+                else:
+                    for v in range(m):
+                        qf[v] = 0.5 * (q[v] + Q[v, j if j >= 0 else c])
+                for v in range(m):
+                    for k in range(d):
+                        G[v, k, c] += qf[v] * n[k] * (areas[f, c] / vols[c])
+    return G
+
+
+@njit(parallel=True, cache=True)
+def gas_rhs_kernel(Q, nb, normals, areas, vols, bc_code, bdata, A, dAdx, gam, mu, Pr, scheme,
+                   sig, order2, G, nchunk):
+    """dQ/dt of the gas dynamics equations (including the quasi-1D source).
+    sig: slopes (d, m, ncells) if order2; G: gradients (m, d, ncells), used if mu > 0."""
+    m, ncells = Q.shape
+    nfaces, d = nb.shape[0], normals.shape[0]
+    out = np.empty_like(Q)
+    viscous = mu > 0.0
+    chunk = (ncells + nchunk - 1) // nchunk
+    for ci in prange(nchunk):
+        q = np.empty(m)
+        ql = np.empty(m)
+        qr = np.empty(m)
+        fl = np.empty(m)
+        fr = np.empty(m)
+        flux = np.empty(m)
+        qb = np.empty(m)
+        um = np.empty(m)
+        acc = np.empty(m)
+        n = np.empty(d)
+        g = np.empty((m, d))
+        corr = np.empty(m)
+        varpi = np.empty((d, d))
+        pi = np.empty(d)
+        for c in range(ci * chunk, min(ncells, (ci + 1) * chunk)):
+            for v in range(m):
+                q[v] = Q[v, c]
+                acc[v] = 0.0
+            for f in range(nfaces):
+                j = nb[f, c]
+                for k in range(d):
+                    n[k] = normals[k, f, c]
+                hl = vols[c] / areas[f, c]
+                if j >= 0:
+                    for v in range(m):
+                        ql[v] = q[v]
+                        qr[v] = Q[v, j]
+                    if order2:
+                        hr2 = 0.5 * vols[j] / areas[f, j]
+                        for v in range(m):
+                            sl = 0.0
+                            sr = 0.0
+                            for k in range(d):
+                                sl += sig[k, v, c] * n[k]
+                                sr += sig[k, v, j] * n[k]
+                            ql[v] = q[v] + 0.5 * hl * sl
+                            qr[v] = Q[v, j] - hr2 * sr
+                    _gas_numflux(scheme, ql, qr, n, d, gam, fl, fr, flux)
+                    if viscous:
+                        dist = 0.5 * (hl + vols[j] / areas[f, j])
+                        for v in range(m):
+                            um[v] = 0.5 * (q[v] + Q[v, j])
+                            gn = 0.0
+                            for k in range(d):
+                                g[v, k] = 0.5 * (G[v, k, c] + G[v, k, j])
+                                gn += g[v, k] * n[k]
+                            corr[v] = (Q[v, j] - q[v]) / dist - gn
+                            for k in range(d):
+                                g[v, k] += corr[v] * n[k]
+                        _stress_heat(um, g, d, mu, Pr, gam, varpi, pi)
+                        r = max(um[0], RHO_MIN)
+                        for i in range(d):
+                            tn = 0.0
+                            for k in range(d):
+                                tn += varpi[i, k] * n[k]
+                            flux[1 + i] -= tn
+                        for k in range(d):
+                            e = -pi[k]
+                            for i in range(d):
+                                e += (um[1 + i] / r) * varpi[i, k]
+                            flux[d + 1] -= e * n[k]
+                else:
+                    code = bc_code[f, c]
+                    if code == 0 or code == 2:               # unlisted label, supout
+                        _gas_flux(q, n, d, gam, flux)
+                    else:
+                        _gas_qb(code, q, n, bdata[f, c], A[c], d, gam, qb)
+                        if code == 1:                        # supin
+                            _gas_flux(qb, n, d, gam, flux)
+                        elif code == 3 or code == 4 or code == 7:   # subin, subout: HLL
+                            _gas_numflux(1, q, qb, n, d, gam, fl, fr, flux)
+                        elif code == 5:                      # slipwall: pressure only
+                            P = _gas_flux(q, n, d, gam, flux)[2]
+                            flux[0] = 0.0
+                            for i in range(d):
+                                flux[1 + i] = P * n[i]
+                            flux[d + 1] = 0.0
+                        else:                                # stickwall
+                            _gas_flux(qb, n, d, gam, flux)
+                        if viscous and code != 1:
+                            for v in range(m):
+                                dq = (qb[v] - q[v]) / (0.5 * hl)
+                                gn = 0.0
+                                for k in range(d):
+                                    gn += G[v, k, c] * n[k]
+                                for k in range(d):
+                                    g[v, k] = G[v, k, c] + (dq - gn) * n[k]
+                            _stress_heat(qb, g, d, mu, Pr, gam, varpi, pi)
+                            r = max(qb[0], RHO_MIN)
+                            if code == 4:                    # out: heat flux only
+                                for k in range(d):
+                                    flux[d + 1] -= -pi[k] * n[k]
+                            else:
+                                ntn = 0.0
+                                work = 0.0
+                                for i in range(d):
+                                    tn = 0.0
+                                    for k in range(d):
+                                        tn += varpi[i, k] * n[k]
+                                    ntn += tn * n[i]
+                                    work += (qb[1 + i] / r) * tn
+                                    if code != 5:            # adiabatic
+                                        flux[1 + i] -= tn
+                                if code == 5:                # symmetry: (n . varpi n) n
+                                    for i in range(d):
+                                        flux[1 + i] -= ntn * n[i]
+                                else:
+                                    flux[d + 1] -= work
+                for v in range(m):
+                    acc[v] -= flux[v] * areas[f, c] / vols[c]
+            r = max(q[0], RHO_MIN)                           # quasi-1D source P dA/dx
+            if dAdx[c] != 0.0:
+                mv = 0.0
+                for k in range(d):
+                    mv += q[1 + k] * (q[1 + k] / r)
+                acc[1] += (gam - 1.0) * (q[d + 1] - 0.5 * mv) * dAdx[c] / A[c]
+            for v in range(m):
+                out[v, c] = acc[v]
+    return out
+
+
+@njit(parallel=True, cache=True)
+def centered_slope_kernel(Q, ref, nb, normals, areas, vols):
+    """Unlimited centred slopes (d, m, ncells) of Q - ref (Reconstruct.centered_slope); zero in a
+    cell that lacks a neighbour on one side."""
+    m, ncells = Q.shape
+    d, nfaces = normals.shape[0], nb.shape[0]
+    sig = np.zeros((d, m, ncells))
+    for c in prange(ncells):
+        for k in range(d):
+            jb = -1
+            jf = -1
+            db = 0.0
+            df = 0.0
+            for f in range(nfaces):
+                j = nb[f, c]
+                if j < 0 or abs(normals[k, f, c]) < 0.5:
+                    continue
+                dist = 0.5 * (vols[c] / areas[f, c] + vols[j] / areas[f, j])
+                if normals[k, f, c] > 0.0:
+                    jf, df = j, dist
+                else:
+                    jb, db = j, dist
+            if jb >= 0 and jf >= 0:
+                for v in range(m):
+                    sig[k, v, c] = ((Q[v, jf] - ref[v, jf]) - (Q[v, jb] - ref[v, jb])) / (db + df)
+    return sig
+
+
+@njit(parallel=True, cache=True)
+def eq73_rate_kernel(Q, normals, widths, beta, nu, kind, gam, hcube):
+    """max over cells of sum_k (S_k / dx_k + 2 nu / dx_k^2), eq. (73)."""
+    m, ncells = Q.shape
+    d, nfaces = normals.shape[0], normals.shape[1]
+    rate = np.empty(ncells)
+    for c in prange(ncells):
+        n = np.empty(d)
+        sp = np.empty(nfaces)
+        q = np.empty(m)
+        fl = np.empty(m)
+        for v in range(m):
+            q[v] = Q[v, c]
+        for f in range(nfaces):
+            bn = 0.0
+            for k in range(d):
+                n[k] = normals[k, f, c]
+                if kind == 0:
+                    bn += beta[k, c] * n[k]
+            if kind == 3:
+                vn, a, _ = _gas_flux(q, n, d, gam, fl)
+                sp[f] = abs(vn) + a
+            else:
+                sp[f] = _speeds(kind, q, n, bn, d)[2]
+        r = 0.0
+        for k in range(d):
+            if hcube:
+                S = max(sp[k], sp[k + d])
+            else:
+                S = sp.max()
+            r += S / widths[k, c] + 2.0 * nu[c] / widths[k, c] ** 2
+        rate[c] = r
+    return rate.max()
+
+
 def default_nchunk():
     return 4 * get_num_threads()
 
@@ -521,13 +873,18 @@ class FastRiemannSolver(RiemannSolver):
 
     def _setup_fast(self):
         claw, mesh = self.claw, self.mesh
-        kinds = ((LinearAdvectionDiffusion, LIN), (Burgers, BURG), (ShallowWater, SWE))
-        kind = next((k for cls, k in kinds if isinstance(claw, cls)), None)
+        kinds = ((LinearAdvectionDiffusion, LIN), (Burgers, BURG), (ShallowWater, SWE),
+                 (QuasiOneDEuler, GAS), (Euler, GAS), (NavierStokes, GAS))
+        base, kind = next(((cls, k) for cls, k in kinds if isinstance(claw, cls)), (None, None))
         scheme = {"rusanov": RUSANOV, "hll": HLL}.get(self.type)
-        if kind is None or scheme is None:
-            return                                    # unsupported claw / flux: NumPy path
-        if self.p == 2 and (self.slope_method != "minmod" or mesh.element_type != "hcube"):
-            return                                    # numba second order: minmod on Cartesian meshes only
+        methods = ("flux_invisc", "flux_visc", "source", "f_boundary", "q_boundary", "wave_speeds",
+                   "max_wave_speed", "_prim", "_split")
+        if kind is None or scheme is None or any(
+                getattr(type(claw), a, None) is not getattr(base, a, None) for a in methods):
+            return                                    # unknown or modified law: NumPy path
+        if self.p == 2 and (self.slope_method not in ("minmod", "centered")
+                            or mesh.element_type != "hcube"):
+            return                                    # numba second order: Cartesian meshes only
 
         m, nc, nf, d = claw.n_vars, mesh.ncells, mesh.nfaces, mesh.dim
         bc_code = np.zeros((nf, nc), dtype=np.int64)  # 0 = unlisted label: plain outflow
@@ -538,10 +895,29 @@ class FastRiemannSolver(RiemannSolver):
                 return
             sel = mesh.boundary_labels == label
             bc_code[sel] = BC_CODES[kind][name]
+            if kind == GAS:
+                claw._check_bc(name)
+                if name == "subin" and isinstance(claw, QuasiOneDEuler):
+                    bc_code[sel] = 7        # velocity from the interior, rho and P prescribed
+                continue
             val = np.asarray(0.0 if qb is None else qb, dtype=float)
             if val.ndim == 1:
                 val = val[:, None] if val.size == m else val[None, :]
             bc_val[sel] = np.broadcast_to(val, (m, nc)).T[None].repeat(nf, 0)[sel]
+
+        widths = np.ascontiguousarray(mesh.cell_widths, dtype=float)
+        nu = np.asarray(getattr(claw, "nu", 0.0), float)
+        self._dt_args = dict(
+            normals=np.ascontiguousarray(mesh.face_normals), widths=widths,
+            nu=np.ascontiguousarray(np.broadcast_to(nu, (nc,))),
+            kind=kind, gam=float(getattr(claw, "gamma", 0.0)), hcube=mesh.element_type == "hcube")
+        self._fast_h = np.ascontiguousarray(mesh.cell_widths.min(axis=0))
+        self._fast_kind = kind
+        if kind == GAS:
+            self._setup_gas(scheme, bc_code)
+            self._dt_args["beta"] = np.zeros((d, nc))
+            self._fast = True
+            return
 
         beta = getattr(claw, "beta", np.zeros((d, 1)))
         self._fast_args = dict(
@@ -553,9 +929,69 @@ class FastRiemannSolver(RiemannSolver):
             beta=np.ascontiguousarray(np.broadcast_to(np.asarray(beta, float).reshape(d, -1), (d, nc))),
             kind=kind, scheme=scheme, bc_code=bc_code, bc_val=bc_val, nchunk=default_nchunk())
         self._fast_args["viscous"] = bool(np.any(self._fast_args["nu"] != 0.0))
-        self._fast_kind = kind
-        self._fast_h = np.ascontiguousarray(mesh.cell_widths.min(axis=0))
+        self._dt_args["beta"] = self._fast_args["beta"]
         self._fast = True
+
+    def _setup_gas(self, scheme, bc_code):
+        """Arguments of the gas kernels; bdata[f, c] = prescribed [rho, v, P] of that face."""
+        claw, mesh = self.claw, self.mesh
+        nc, nf, d = mesh.ncells, mesh.nfaces, mesh.dim
+        quasi = isinstance(claw, QuasiOneDEuler)
+        bdata = np.zeros((nf, nc, d + 2))
+        for label, (name, qb) in self.bc.items():
+            if hasattr(claw, "_flatten"):
+                qb = claw._flatten(qb)
+            val = np.asarray(0.0 if qb is None else qb, dtype=float)
+            if val.ndim < 2:
+                val = val.reshape(-1, 1)
+            full = val.shape[0] == d + 2                  # nested (rho, v, P) form
+            if name == "supin" or (quasi and name in ("subin", "subout")):
+                slots = slice(0, d + 2)
+            elif name == "subin":
+                slots, val = slice(0, d + 1), val[:d + 1] if full and hasattr(claw, "_flatten") else val
+            elif name == "subout":
+                slots, val = slice(d + 1, d + 2), val[-1:] if full and hasattr(claw, "_flatten") else val[:1]
+            elif name == "stickwall":
+                if qb is None:
+                    val = np.zeros((d, 1))
+                slots = slice(1, d + 1)
+            else:                                         # supout, slipwall: no data
+                continue
+            sel = mesh.boundary_labels == label
+            data = np.broadcast_to(val, (slots.stop - slots.start, nc))
+            cells = np.broadcast_to(data.T[None], (nf,) + data.T.shape)
+            bdata[..., slots][sel] = cells[sel]
+        one = np.ones(nc)
+        self._gas_args = dict(
+            nb=np.ascontiguousarray(mesh.neighbor_cell, dtype=np.int64),
+            normals=np.ascontiguousarray(mesh.face_normals),
+            areas=np.ascontiguousarray(mesh.face_areas),
+            vols=np.ascontiguousarray(mesh.cell_volumes),
+            bc_code=bc_code, bdata=bdata,
+            A=np.ascontiguousarray(claw.A) if quasi else one,
+            dAdx=np.ascontiguousarray(claw.dAdx) if quasi else np.zeros(nc))
+        self._gas_scheme, self._gas_nchunk = scheme, default_nchunk()
+
+    def _slopes(self, Q, a):
+        ref = self.recon_ref if self.recon_ref is not None else self._zero_ref(Q)
+        if self.slope_method == "centered":
+            return centered_slope_kernel(Q, ref, a["nb"], a["normals"], a["areas"], a["vols"])
+        return slope_kernel(Q, ref, a["nb"], a["normals"], a["areas"], a["vols"], self._fast_kind)
+
+    def _solve_gas(self, Q):
+        a, claw, m = self._gas_args, self.claw, Q.shape[0]
+        d = m - 2
+        order2 = self.p == 2
+        sig = self._slopes(Q, a) if order2 else _NO_SLOPES
+        mu, gam = float(claw.mu), float(claw.gamma)
+        if mu > 0.0:
+            G = gas_gradient_kernel(Q, a["nb"], a["normals"], a["areas"], a["vols"], a["bc_code"],
+                                    a["bdata"], a["A"], gam, self._gas_nchunk)
+        else:
+            G = np.zeros((1, d, 1))
+        rhs = gas_rhs_kernel(Q, **a, gam=gam, mu=mu, Pr=float(claw.Pr), scheme=self._gas_scheme,
+                             sig=sig, order2=order2, G=G, nchunk=self._gas_nchunk)
+        return rhs if self.rhs_offset is None else rhs - self.rhs_offset
 
     # optional constant (m, ncells) array subtracted from every right-hand side, e.g. the rhs of a
     # rest state for a well-balanced perturbation scheme; applied in the same parallel pass as the source
@@ -566,11 +1002,9 @@ class FastRiemannSolver(RiemannSolver):
             rhs = super().solve_F(Q)
             return rhs if self.rhs_offset is None else rhs - self.rhs_offset
         Q = np.ascontiguousarray(Q, dtype=float)
-        sig = None
-        if self.p == 2:
-            a = self._fast_args
-            ref = self.recon_ref if self.recon_ref is not None else self._zero_ref(Q)
-            sig = slope_kernel(Q, ref, a["nb"], a["normals"], a["areas"], a["vols"], self._fast_kind)
+        if self._fast_kind == GAS:
+            return self._solve_gas(Q)
+        sig = self._slopes(Q, self._fast_args) if self.p == 2 else None
         rhs = rhs_kernel(Q, **self._fast_args, sig=sig)
         swe = self._fast_kind == SWE
         off = self.rhs_offset
@@ -589,29 +1023,48 @@ class FastRiemannSolver(RiemannSolver):
 
     def min_dt_ratio(self, Q):
         """min over cells of h / max wave speed, or None if the NumPy path is in use."""
-        if not self._fast:
+        if not self._fast or self._fast_kind == GAS:
             return None
         a = self._fast_args
         return float(dt_kernel(np.ascontiguousarray(Q, dtype=float), a["normals"],
                                self._fast_h, a["beta"], self._fast_kind))
 
+    def eq73_rate(self, Q):
+        """max over cells of the eq. (73) rate, or None if the NumPy path is in use."""
+        if not self._fast:
+            return None
+        return float(eq73_rate_kernel(np.ascontiguousarray(Q, dtype=float), **self._dt_args))
+
 
 class FastTimeStepper(TimeStepper):
     """TimeStepper that takes the CFL time step from the numba kernel when available."""
 
+    # "eq73": the time step of TimeStepper. "min_width": cfl * min over cells of h / S, which
+    # ignores the sum over directions and viscosity (larger in 2D); the tsunami model keeps it.
+    dt_rule = "eq73"
+
     def compute_minimum_dt(self):
-        ratio_fn = getattr(self.riemann_solver, "min_dt_ratio", None)
-        ratio = ratio_fn(self.claw.Q) if ratio_fn else None
-        if ratio is None:
+        if self.dt_rule == "min_width":
+            ratio_fn = getattr(self.riemann_solver, "min_dt_ratio", None)
+            ratio = ratio_fn(self.claw.Q) if ratio_fn else None
+            if ratio is not None:
+                return self.cfl * ratio
+        rate_fn = getattr(self.riemann_solver, "eq73_rate", None)
+        rate = rate_fn(self.claw.Q) if rate_fn else None
+        if rate is None:
             return super().compute_minimum_dt()
-        return self.cfl * ratio
+        return self.cfl / max(rate, 1e-14)
 
     # Runge-Kutta stages as parallel numba loops (same arithmetic as TimeStepper, no NumPy temporaries)
     def explicit_euler(self, dt):
+        if np.ndim(dt):                                      # local time steps: NumPy arithmetic
+            return super().explicit_euler(dt)
         Q = np.ascontiguousarray(self.claw.Q, dtype=float)
         self.claw.Q = axpy_kernel(Q, dt, self.riemann_solver.solve_F(Q))
 
     def rk3(self, dt):
+        if np.ndim(dt):                                      # local time steps: NumPy arithmetic
+            return super().rk3(dt)
         Q = np.ascontiguousarray(self.claw.Q, dtype=float)
         F = self.riemann_solver.solve_F
         k1 = F(Q)
@@ -620,6 +1073,8 @@ class FastTimeStepper(TimeStepper):
         self.claw.Q = rk3_final_kernel(Q, dt / 6, k1, k2, k3)
 
     def rk4(self, dt):
+        if np.ndim(dt):                                      # local time steps: NumPy arithmetic
+            return super().rk4(dt)
         Q = np.ascontiguousarray(self.claw.Q, dtype=float)
         F = self.riemann_solver.solve_F
         k1 = F(Q)
