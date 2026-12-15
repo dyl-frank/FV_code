@@ -79,7 +79,11 @@ class TimeStepper:
         snapshot() # save initial condition
 
         while t < T_end:
-            dt = min(self.compute_minimum_dt(), T_end - t)
+            dt_cfl = self.compute_minimum_dt()
+            if not (np.isfinite(dt_cfl) and dt_cfl > 1e-12 * T_end):   # wave speeds blew up: stop, do not crawl
+                raise FloatingPointError(f"time step collapsed (dt = {dt_cfl}) at t = {t:.6g}, step {step}: "
+                                         "the solution has blown up")
+            dt = min(dt_cfl, T_end - t)
             hit = bool(pending) and pending[0] - t <= dt       # land exactly on the next requested time
             if hit:
                 dt = pending[0] - t

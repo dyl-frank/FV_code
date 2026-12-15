@@ -17,7 +17,7 @@ copies are removed automatically; production source is never edited.
 ## Uniform-mesh linear face-gradient unit test
 
 Target: `LinearFaceGradientTests.test_uniform_interior_faces` in
-`tests/Part5_tests/unit/test_face_gradients.py`.
+`tests/unit/Part5/test_face_gradients.py`.
 
 In `RiemannSolvers.py`, change the normal secant in the face-gradient correction:
 
@@ -41,7 +41,7 @@ face subtests with relative error `0.5`. Maximum absolute gradient errors are
 ## T6 analytical steady-state regression at nu = 0.1
 
 Target: `T6SteadyRegressionTests.test_coarse_solution_matches_analytical_steady_state`
-in `tests/Part5_tests/regressions/test_t6_steady.py`.
+in `tests/regressions/Part5/test_t6_steady.py`.
 
 In the `ScalarCLAW` constructor in `CLAW.py`, change:
 

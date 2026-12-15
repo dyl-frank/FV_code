@@ -597,20 +597,21 @@ class P3Reconstruction(unittest.TestCase):
         yield "stretched 2D", build_cartesian_mesh([stretched(7, 1.25), stretched(6, 0.85)])
 
     def test_linear_field_exact(self):
-        """Face values of a linear field are exact (interior cells; both slope methods)."""
+        """Face values of a linear field are exact: interior cells for both slope methods, and
+        every cell (one-sided boundary stencils) for the unlimited method."""
         for name, mesh in self._meshes():
             a = np.array([1.7, -0.6])[:mesh.dim]
             Q = (0.3 + a @ mesh.cell_centers)[None]
             interior = (mesh.neighbor_cell >= 0).all(axis=0)
             fc = mesh.face_centers
-            for slope in ("minmod", "centered"):
+            for slope in ("minmod", "unlim_MUSCL"):
                 faces = Reconstruct.reconstruct(Q, mesh, 2, slope)
-                # QL / QR live on faces 0 / dim (lower/upper x), Qbottom / Qtop on 1 / 3
-                order = [0, mesh.dim] if mesh.dim == 1 else [0, 2, 1, 3]
-                for vals, f in zip(faces, order):
+                cells = interior if slope == "minmod" else np.ones(mesh.ncells, bool)
+                self.assertEqual(faces.shape, (1, mesh.nfaces, mesh.ncells))
+                for f in range(mesh.nfaces):          # faces 0..d-1 lower, d..2d-1 upper (x0, x1, ...)
                     with self.subTest(mesh=name, slope=slope, face=f):
                         exact = 0.3 + a @ fc[:, f, :]
-                        np.testing.assert_allclose(vals[0, interior], exact[interior], atol=1e-13)
+                        np.testing.assert_allclose(faces[0, f, cells], exact[cells], atol=1e-12)
 
     def test_rhs_second_order_consistent(self):
         """p = 2 (unlimited): R(Q) of a periodic sine wave approximates -beta q_x at second order
@@ -622,68 +623,81 @@ class P3Reconstruction(unittest.TestCase):
             Q = cell_avg_1d(lambda x: np.sin(2 * np.pi * x), mesh)[None]
             e = mesh.grid_coords[0]
             exact = -(np.sin(2 * np.pi * e[1:]) - np.sin(2 * np.pi * e[:-1])) / np.diff(e)
-            errs.append(np.abs(RiemannSolver(claw, p=2, slope_method="centered").solve_F(Q)[0] - exact).max())
+            errs.append(np.abs(RiemannSolver(claw, p=2, slope_method="unlim_MUSCL").solve_F(Q)[0] - exact).max())
         self.assertGreater(np.log2(errs[0] / errs[1]), 1.9, errs)
 
     def test_first_order_is_cell_value(self):
         mesh = square(5, 4)
         Q = rng().normal(size=(3, mesh.ncells))
-        for v in Reconstruct.reconstruct(Q, mesh, 1):
-            np.testing.assert_array_equal(v, Q)
+        faces = Reconstruct.reconstruct(Q, mesh, 1)
+        self.assertEqual(faces.shape, (3, mesh.nfaces, mesh.ncells))
+        for f in range(mesh.nfaces):
+            np.testing.assert_array_equal(faces[:, f], Q)
+
+    @staticmethod
+    def _slopes_1d(q, mesh, method):
+        """Slope of the reconstruction in each cell of a 1D mesh, from its two face values."""
+        faces = Reconstruct.reconstruct(q, mesh, 2, method)
+        return (faces[:, 1] - faces[:, 0]) / mesh.cell_widths[0]
 
     def test_limiter_smooth_monotone(self):
         """Limited slope = unlimited slope on linear data; on smooth monotone data it lies between
         the one-sided slopes, has their sign, and is within O(h) of the centered slope."""
-        x = np.linspace(0, 1, 41)[None]
-        h = np.full(41, 1 / 40)
+        mesh = line(40)
+        x, h = mesh.cell_centers[0][None], 1 / 40
         lin = 2.5 * x - 1.0
-        np.testing.assert_allclose(Reconstruct.minmod(lin, h, 1)[0, 1:-1],
-                                   Reconstruct.centered_slope(lin, h, 1)[0, 1:-1], atol=1e-12)
+        np.testing.assert_allclose(self._slopes_1d(lin, mesh, "minmod")[0, 1:-1],
+                                   self._slopes_1d(lin, mesh, "unlim_MUSCL")[0, 1:-1], atol=1e-10)
         sm = np.exp(2 * x)
-        s = Reconstruct.minmod(sm, h, 1)[0, 1:-1]
-        a = (sm[0, 1:-1] - sm[0, :-2]) * 40
-        b = (sm[0, 2:] - sm[0, 1:-1]) * 40
-        self.assertTrue(np.all((s >= np.minimum(a, b) - 1e-12) & (s <= np.maximum(a, b) + 1e-12)))
+        s = self._slopes_1d(sm, mesh, "minmod")[0, 1:-1]
+        a = (sm[0, 1:-1] - sm[0, :-2]) / h
+        b = (sm[0, 2:] - sm[0, 1:-1]) / h
+        self.assertTrue(np.all((s >= np.minimum(a, b) - 1e-9) & (s <= np.maximum(a, b) + 1e-9)))
         self.assertTrue(np.all(s > 0))
-        c = Reconstruct.centered_slope(sm, h, 1)[0, 1:-1]
-        self.assertLess(np.abs(s - c).max(), 4 * np.exp(2) * (1 / 40) * 2)
-        np.testing.assert_allclose(s, np.minimum(a, b), rtol=1e-12)   # minmod picks the smaller
+        c = self._slopes_1d(sm, mesh, "unlim_MUSCL")[0, 1:-1]
+        self.assertLess(np.abs(s - c).max(), 4 * np.exp(2) * h * 2)
+        np.testing.assert_allclose(s, np.minimum(a, b), rtol=1e-9)   # minmod picks the smaller
 
     def test_limiter_zero_at_extremum(self):
-        x = np.linspace(0, 1, 41)[None]
-        h = np.full(41, 1 / 40)
+        mesh = line(40)
+        x = mesh.cell_centers[0][None]
         for q in (np.sin(2 * np.pi * x), -np.abs(x - 0.5), np.where(x > 0.5, 1.0, 0.0)):
-            s = Reconstruct.minmod(q, h, 1)[0]
-            ext = np.zeros(41, bool)
+            s = self._slopes_1d(q, mesh, "minmod")[0]
+            ext = np.zeros(40, bool)
             ext[1:-1] = ((q[0, 1:-1] - q[0, :-2]) * (q[0, 2:] - q[0, 1:-1])) <= 0
-            np.testing.assert_array_equal(s[ext], 0.0)
+            np.testing.assert_allclose(s[ext], 0.0, atol=1e-10)
         # also: no new extrema in the face values (the limiter keeps them within the neighbours)
         q = rng().normal(size=(1, 30))
         mesh = line(30, periodic=True)
-        QL, QR = Reconstruct.reconstruct(q, mesh, 2)
+        faces = Reconstruct.reconstruct(q, mesh, 2)
         lo = np.minimum(np.minimum(np.roll(q, 1), q), np.roll(q, -1))
         hi = np.maximum(np.maximum(np.roll(q, 1), q), np.roll(q, -1))
-        self.assertTrue(np.all((QL >= lo - 1e-14) & (QL <= hi + 1e-14) & (QR >= lo - 1e-14) & (QR <= hi + 1e-14)))
+        for f in (0, 1):
+            self.assertTrue(np.all((faces[:, f] >= lo - 1e-14) & (faces[:, f] <= hi + 1e-14)))
 
     def test_2d_axes_not_mixed(self):
         """x-slopes use x-neighbours only: a field varying only in y has zero x-slope."""
         mesh = square(6, 5, periodic=True)
         Q = np.sin(2 * np.pi * mesh.cell_centers[1])[None]
-        QL, QR, QB, QT = Reconstruct.reconstruct(Q, mesh, 2, "centered")
-        np.testing.assert_allclose(QL, Q, atol=1e-14)
-        np.testing.assert_allclose(QR, Q, atol=1e-14)
-        self.assertGreater(np.abs(QT - Q).max(), 0.1)
+        faces = Reconstruct.reconstruct(Q, mesh, 2, "unlim_MUSCL")      # faces: x-, y-, x+, y+
+        np.testing.assert_allclose(faces[:, 0], Q, atol=1e-14)
+        np.testing.assert_allclose(faces[:, 2], Q, atol=1e-14)
+        self.assertGreater(np.abs(faces[:, 3] - Q).max(), 0.1)
 
-    @known_issue("Reconstruct uses np.roll, so on a non-periodic mesh a boundary cell's slope is "
-                 "computed from the cell at the opposite end of the domain")
     def test_no_wraparound_on_nonperiodic_mesh(self):
+        """A boundary cell's slope never uses the cell at the opposite end of the domain."""
         mesh = line(6)
         Q = np.array([[1.0, 2.0, 3.0, 4.0, 5.0, 0.5]])
-        QL, QR = Reconstruct.reconstruct(Q, mesh, 2, "minmod")
-        # cell 0 has no left neighbour: its slope must come from cell 1 alone (or be zero),
-        # never from cell 5 at the far end of the domain
-        self.assertTrue(np.isclose(QR[0, 0] - Q[0, 0], 0.0) or np.isclose(QR[0, 0] - Q[0, 0], 0.5))
-        self.assertTrue(np.isclose(QL[0, 5] - Q[0, 5], 0.0))
+        faces = Reconstruct.reconstruct(Q, mesh, 2, "minmod")
+        # no neighbour on one side: minmod falls back to constant extrapolation
+        self.assertAlmostEqual(faces[0, 1, 0], Q[0, 0], places=13)
+        self.assertAlmostEqual(faces[0, 0, 5], Q[0, 5], places=13)
+        # unlimited: one-sided slope from the quadratic through the three nearest cells
+        faces = Reconstruct.reconstruct(Q, mesh, 2, "unlim_MUSCL")
+        xc, h = mesh.cell_centers[0], mesh.cell_widths[0]
+        for cell, idx, face, sign in ((0, [0, 1, 2], 1, 1.0), (5, [3, 4, 5], 0, -1.0)):
+            slope = np.polyval(np.polyder(np.polyfit(xc[idx], Q[0, idx], 2)), xc[cell])
+            self.assertAlmostEqual(faces[0, face, cell], Q[0, cell] + sign * 0.5 * h[cell] * slope, places=10)
 
 
 def total_variation(q):
@@ -729,7 +743,7 @@ class P3TVD(unittest.TestCase):
         mesh = line(100, -1, 1, periodic=True)
         claw = LinearAdvectionDiffusion(mesh, beta=[1.0])
         claw.set_initial_condition(t2_ic)
-        st = TimeStepper(claw, RiemannSolver(claw, p=2, slope_method="centered"), type="rk1", cfl=0.4)
+        st = TimeStepper(claw, RiemannSolver(claw, p=2, slope_method="unlim_MUSCL"), type="rk1", cfl=0.4)
         tv0 = total_variation(claw.Q[0])
         for _ in range(20):
             st.advance_time_step(0.008)
@@ -741,7 +755,7 @@ class P3Regression(unittest.TestCase):
 
     def test_T1_order_unlimited(self):
         """Observed order of accuracy on T1 between two coarse grids is at least 1.9."""
-        e1, e2 = run_T1(24, 2, "centered"), run_T1(48, 2, "centered")
+        e1, e2 = run_T1(24, 2, "unlim_MUSCL"), run_T1(48, 2, "unlim_MUSCL")
         self.assertGreaterEqual(np.log2(e1 / e2), 1.9)
 
     def test_T1_minmod(self):
@@ -973,9 +987,6 @@ class P5Gradients(unittest.TestCase):
     def test_ns_face_gradient_linear_uniform(self):
         self.assertLess(self._face_gradient_error(square(8, 8)), 1e-12)
 
-    @known_issue("NavierStokes face gradients are not exact for a linear field on stretched grids: "
-                 "the tangential part comes from Green-Gauss cell gradients with face value "
-                 "0.5 (Q_i + Q_j), which is not the value at the face when neighbouring widths differ")
     def test_ns_face_gradient_linear_stretched(self):
         self.assertLess(self._face_gradient_error(
             build_cartesian_mesh([stretched(9, 1.3), stretched(9, 0.75)])), 1e-10)
@@ -1473,7 +1484,9 @@ def rand_q(claw, r):
 
 def assert_rhs_equal(tc, claw, Q, rtol=1e-12, mask=None, **kw):
     fs = fast()
-    a = RiemannSolver(claw, **kw).solve_F(Q)
+    # the numba path calls the unlimited second-order slopes "centered"; the NumPy solver "unlim_MUSCL"
+    kw_np = dict(kw, slope_method="unlim_MUSCL") if kw.get("slope_method") == "centered" else kw
+    a = RiemannSolver(claw, **kw_np).solve_F(Q)
     s = fs.FastRiemannSolver(claw, **kw)
     tc.assertTrue(s._fast, f"fast path not taken for {kw}")
     b = s.solve_F(Q)
@@ -1551,6 +1564,21 @@ class FastKernels(unittest.TestCase):
         mesh = build_cartesian_mesh([stretched(7, 1.1), stretched(6, 0.92)], periodic=True)
         claw = ShallowWater(mesh, grav=1.0)
         assert_rhs_equal(self, claw, rand_q(claw, r), type="hll", p=2, slope_method="centered")
+
+    def test_unlimited_slopes_bounded_meshes(self):
+        """slope_method 'unlim_MUSCL' (also accepted as 'centered'): the one-sided three-point
+        boundary stencil of the NumPy solver is reproduced by the numba kernel, 1D and 2D,
+        stretched, including a 2-cell-wide mesh (two-point fallback)."""
+        r = rng()
+        for mesh in (build_1d_cartesian_mesh(stretched(12, 1.1)),
+                     build_cartesian_mesh([stretched(7, 1.2), stretched(6, 0.9)]),
+                     build_cartesian_mesh([stretched(2, 1.0), stretched(5, 0.9)])):
+            claw = ShallowWater(mesh, grav=1.0)
+            Q = rand_q(claw, r)
+            for flux in ("rusanov", "hll"):
+                for name in ("unlim_MUSCL", "centered"):
+                    with self.subTest(d=mesh.dim, n=mesh.ncells, flux=flux, slope=name):
+                        assert_rhs_equal(self, claw, Q, type=flux, p=2, slope_method=name)
 
     def _varying_beta(self):
         mesh = line(40, periodic=True)

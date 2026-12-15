@@ -17,7 +17,7 @@ import unittest
 import numpy as np
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "tests" / "unit"))
 from unit_test_support import CompactTestRunner
 sys.path.insert(0, os.environ.get("FV_SRC", str(ROOT / "src")))
 from CLAW import LinearAdvectionDiffusion

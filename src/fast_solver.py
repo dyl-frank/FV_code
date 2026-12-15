@@ -543,8 +543,11 @@ def _stress_heat(u, g, d, mu, Pr, gam, varpi, pi):
 
 
 @njit(parallel=True, cache=True)
-def gas_gradient_kernel(Q, nb, normals, areas, vols, bc_code, bdata, A, gam, nchunk):
-    """Green-Gauss gradients (m, d, ncells), boundary faces using q^B."""
+def gas_gradient_kernel(Q, nb, normals, areas, vols, bc_code, bdata, A, gam, nchunk, widths, cart):
+    """Green-Gauss gradients (m, d, ncells), boundary faces using q^B. On Cartesian meshes (cart) an
+    interior face value is the quadratic through the cell, its neighbour and a third cell (behind
+    the cell, or beyond the neighbour next to a boundary) evaluated at the face; with only two cells
+    it is the linear interpolation by distance. Same formula as RiemannSolver._cell_gradients."""
     m, ncells = Q.shape
     nfaces, d = nb.shape[0], normals.shape[0]
     G = np.zeros((m, d, ncells))
@@ -562,6 +565,27 @@ def gas_gradient_kernel(Q, nb, normals, areas, vols, bc_code, bdata, A, gam, nch
                     n[k] = normals[k, f, c]
                 if bc_code[f, c] > 0:
                     _gas_qb(bc_code[f, c], q, n, bdata[f, c], A[c], d, gam, qf)
+                elif cart and j >= 0:
+                    ax = f % d
+                    wc, wj = widths[ax, c], widths[ax, j]
+                    dist = 0.5 * (wc + wj)
+                    tgt = 0.5 * wc
+                    third = nb[(f + d) % nfaces, c]
+                    behind = third >= 0
+                    if not behind:
+                        third = nb[f, j]
+                    for v in range(m):
+                        qf[v] = Q[v, c] + tgt * (Q[v, j] - Q[v, c]) / dist
+                    if third >= 0 and third != c and third != j:
+                        wk = widths[ax, third]
+                        if behind:
+                            tp = -0.5 * (wc + wk)
+                        else:
+                            tp = dist + 0.5 * (wj + wk)
+                        for v in range(m):
+                            secant = (Q[v, j] - Q[v, c]) / dist
+                            curv = ((Q[v, third] - Q[v, c]) / tp - secant) / (tp - dist)
+                            qf[v] += tgt * (tgt - dist) * curv
                 else:
                     for v in range(m):
                         qf[v] = 0.5 * (q[v] + Q[v, j if j >= 0 else c])
@@ -705,8 +729,9 @@ def gas_rhs_kernel(Q, nb, normals, areas, vols, bc_code, bdata, A, dAdx, gam, mu
 
 @njit(parallel=True, cache=True)
 def centered_slope_kernel(Q, ref, nb, normals, areas, vols):
-    """Unlimited centred slopes (d, m, ncells) of Q - ref (Reconstruct.centered_slope); zero in a
-    cell that lacks a neighbour on one side."""
+    """Unlimited MUSCL slopes (d, m, ncells) of Q - ref: centred differences, and in a cell that lacks
+    a neighbour on one side the one-sided three-point derivative (Reconstruct.cartesian_faces,
+    slope_method "unlim_MUSCL"; this module also calls it "centered"); zero in an isolated cell."""
     m, ncells = Q.shape
     d, nfaces = normals.shape[0], nb.shape[0]
     sig = np.zeros((d, m, ncells))
@@ -728,6 +753,26 @@ def centered_slope_kernel(Q, ref, nb, normals, areas, vols):
             if jb >= 0 and jf >= 0:
                 for v in range(m):
                     sig[k, v, c] = ((Q[v, jf] - ref[v, jf]) - (Q[v, jb] - ref[v, jb])) / (db + df)
+            elif jb >= 0 or jf >= 0:
+                # boundary cell: derivative at its centre of the quadratic through it and the next two
+                # cells inward (two-point slope if only one is available), as Reconstruct.cartesian_faces
+                j1, h1, sgn = (jf, df, 1.0) if jf >= 0 else (jb, db, -1.0)
+                j2 = -1
+                h2 = 0.0
+                for f in range(nfaces):
+                    j = nb[f, j1]
+                    if j < 0 or j == c or abs(normals[k, f, j1]) < 0.5:
+                        continue
+                    if normals[k, f, j1] * sgn > 0.0:
+                        j2 = j
+                        h2 = 0.5 * (vols[j1] / areas[f, j1] + vols[j] / areas[f, j])
+                for v in range(m):
+                    s1 = ((Q[v, j1] - ref[v, j1]) - (Q[v, c] - ref[v, c])) / (sgn * h1)
+                    if j2 >= 0:
+                        s2 = ((Q[v, j2] - ref[v, j2]) - (Q[v, j1] - ref[v, j1])) / (sgn * h2)
+                        sig[k, v, c] = s1 - h1 * (s2 - s1) / (h1 + h2)
+                    else:
+                        sig[k, v, c] = s1
     return sig
 
 
@@ -882,7 +927,7 @@ class FastRiemannSolver(RiemannSolver):
         if kind is None or scheme is None or any(
                 getattr(type(claw), a, None) is not getattr(base, a, None) for a in methods):
             return                                    # unknown or modified law: NumPy path
-        if self.p == 2 and (self.slope_method not in ("minmod", "centered")
+        if self.p == 2 and (self.slope_method not in ("minmod", "centered", "unlim_MUSCL")
                             or mesh.element_type != "hcube"):
             return                                    # numba second order: Cartesian meshes only
 
@@ -936,6 +981,7 @@ class FastRiemannSolver(RiemannSolver):
         """Arguments of the gas kernels; bdata[f, c] = prescribed [rho, v, P] of that face."""
         claw, mesh = self.claw, self.mesh
         nc, nf, d = mesh.ncells, mesh.nfaces, mesh.dim
+        self._gas_cart = bool(mesh.is_cartesian or mesh.cartesian_axes)   # as RiemannSolver._cell_gradients
         quasi = isinstance(claw, QuasiOneDEuler)
         bdata = np.zeros((nf, nc, d + 2))
         for label, (name, qb) in self.bc.items():
@@ -974,7 +1020,7 @@ class FastRiemannSolver(RiemannSolver):
 
     def _slopes(self, Q, a):
         ref = self.recon_ref if self.recon_ref is not None else self._zero_ref(Q)
-        if self.slope_method == "centered":
+        if self.slope_method in ("centered", "unlim_MUSCL"):
             return centered_slope_kernel(Q, ref, a["nb"], a["normals"], a["areas"], a["vols"])
         return slope_kernel(Q, ref, a["nb"], a["normals"], a["areas"], a["vols"], self._fast_kind)
 
@@ -986,7 +1032,8 @@ class FastRiemannSolver(RiemannSolver):
         mu, gam = float(claw.mu), float(claw.gamma)
         if mu > 0.0:
             G = gas_gradient_kernel(Q, a["nb"], a["normals"], a["areas"], a["vols"], a["bc_code"],
-                                    a["bdata"], a["A"], gam, self._gas_nchunk)
+                                    a["bdata"], a["A"], gam, self._gas_nchunk,
+                                    self._dt_args["widths"], self._gas_cart)
         else:
             G = np.zeros((1, d, 1))
         rhs = gas_rhs_kernel(Q, **a, gam=gam, mu=mu, Pr=float(claw.Pr), scheme=self._gas_scheme,
