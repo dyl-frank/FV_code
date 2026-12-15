@@ -61,8 +61,8 @@ def box(ax, b, **kw):
 def draw_gauges(ax, table, labels, ms=7):
     for g in table:
         color, marker = STYLE[g["kind"]]
-        if g["deterministic"]:
-            ax.plot(g["lon"], g["lat"], "o", ms=ms * 2.1, mfc="none", mec=INK, mew=1.3, zorder=5)
+        # if g["deterministic"]:
+        #     ax.plot(g["lon"], g["lat"], "o", ms=ms * 2.1, mfc="none", mec=INK, mew=1.3, zorder=5)
         ax.plot(g["lon"], g["lat"], marker, ms=ms, mfc=color if g["in_domain"] else "white",
                 mec=color if not g["in_domain"] else "white", mew=1.6 if not g["in_domain"] else 0.8, zorder=6)
         if g["name"] in labels:
@@ -92,11 +92,9 @@ def main():
     # ---- (a) whole region
     im = draw_base(a, lon, lat, z, MAP)
     box(a, DOMAIN, color=INK, lw=1.4, zorder=4)
-    box(a, LEGACY_DOMAIN, color=MUTED, lw=1.0, ls="--", zorder=4)
+    # box(a, LEGACY_DOMAIN, color=MUTED, lw=1.0, ls="--", zorder=4)
     box(a, ZOOM, color=INK, lw=0.8, ls=":", zorder=4)
     a.text(DOMAIN[1] - 0.2, DOMAIN[3] - 0.25, "model domain", ha="right", va="top", fontsize=8, color=INK)
-    a.text(LEGACY_DOMAIN[1] - 0.2, LEGACY_DOMAIN[2] + 0.25, "earlier domain", ha="right", va="bottom",
-           fontsize=8, color=MUTED)
     a.text(ZOOM[0] + 0.1, ZOOM[3] + 0.15, "(b)", fontsize=8, color=INK)
     a.plot(*EPICENTER, "*", ms=14, mfc=INK, mec="white", mew=0.8, zorder=6)
     far = {"DART21418": (8, 10, "left"), "DART21401": (8, 8, "left"), "DART21413": (-8, 0, "right"),
@@ -121,8 +119,7 @@ def main():
     # ---- legend and depth scale
     handles = [Line2D([], [], ls="", marker=STYLE[k][1], ms=8, mfc=STYLE[k][0], mec="white", label=KIND_LABELS[k])
                for k in GAUGE_KINDS]
-    handles += [Line2D([], [], ls="", marker="o", ms=14, mfc="none", mec=INK, mew=1.3, label="main gauge"),
-                Line2D([], [], ls="", marker="D", ms=7, mfc="white", mec=STYLE["DART"][0], mew=1.6, label="outside the model domain"),
+    handles += [Line2D([], [], ls="", marker="D", ms=7, mfc="white", mec=STYLE["DART"][0], mew=1.6, label="outside the model domain"),
                 Line2D([], [], ls="", marker="*", ms=13, mfc=INK, mec="white", label="epicenter (USGS)")]
     fig.legend(handles=handles, loc="outside lower center", ncols=3, frameon=False, fontsize=8.5)
     cb = fig.colorbar(im, ax=b, shrink=0.7, pad=0.02)
