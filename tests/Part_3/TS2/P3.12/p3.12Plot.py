@@ -1,21 +1,15 @@
-import sys
 from pathlib import Path
 import numpy as np
 import matplotlib.pyplot as plt
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "src"))
-from mesh import build_cartesian_mesh
-
-mesh = build_cartesian_mesh([
-    np.linspace(0, 50, 401),
-    np.linspace(0, 50, 401),
-])
-
 folder = Path(__file__).resolve().parent
-with np.load(Path("./output/solution.npz")) as data:
-    X = mesh.to_grid(data["x"][0])
-    Y = mesh.to_grid(data["x"][1])
-    eta = mesh.to_grid(data["f_eta"][-1])
+with np.load(folder / "output" / "solution.npz") as data:
+    # Infer the plotting mesh from the saved output, including future refinements.
+    xs, ix = np.unique(data["x"][0], return_inverse=True)
+    ys, iy = np.unique(data["x"][1], return_inverse=True)
+    X, Y = np.meshgrid(xs, ys)
+    eta = np.full(X.shape, np.nan)
+    eta[iy, ix] = data["f_eta"][-1]
     final_time = data["t"][-1]
 
 zmin = eta.min()

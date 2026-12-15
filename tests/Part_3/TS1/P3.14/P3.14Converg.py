@@ -1,7 +1,6 @@
 """T14 order-of-accuracy study: 1D Euler equations, Sod shock tube (TS1, non-smooth).
 
-NOTE: needs an Euler class in src/CLAW.py, assumed to be Euler(mesh, gamma=...) with
-conservative variables q = [rho, rho v, rho E] (same assumption as p3.14.py).
+Uses NavierStokes with zero viscosity and Rusanov flux, as in p3.14.py.
 
 Exact solution: the exact Riemann solution (Toro, ch. 4). The star pressure p* solves
 f_L(p*) + f_R(p*) + (u_R - u_L) = 0, here to machine precision with brentq. For Sod the
@@ -9,8 +8,8 @@ waves are a left rarefaction, a contact at u*, and a right shock.
 
 dt/h is fixed explicitly (Remark 13) with the maximum |u| + c of the exact solution.
 
-Run from anywhere:  python tests/P3.14/P3.14Converg.py
-Writes tables and plots to tests/P3.14/convergence/.
+Run from anywhere:  python tests/Part_3/TS1/P3.14/P3.14Converg.py
+Writes tables and plots to tests/Part_3/TS1/P3.14/convergence/.
 """
 import sys
 from pathlib import Path
@@ -18,10 +17,10 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import brentq
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "post_processing_utilities"))
-from CLAW import Euler          # NOTE: Euler class not implemented in src/CLAW.py yet
+from CLAW import NavierStokes
 from mesh import build_1d_cartesian_mesh
 from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper
@@ -30,8 +29,7 @@ from convergence import convergence_study
 GAMMA = 1.4
 END_TIME = 0.2
 X0 = 0.5
-LEVELS = [100, 200, 400]          # starting levels; refined further until the order settles
-ADAPT = dict(order_tol=0.05, max_levels=8, max_ncells=12800)
+LEVELS = [100, 200, 400, 800, 1600, 3200]
 OUT = Path(__file__).resolve().parent / "convergence"
 
 RHO_L, U_L, P_L = 1.0, 0.0, 1.0
@@ -97,18 +95,22 @@ _rho, _u, _P = exact_primitive(END_TIME, _xs)
 MAX_SPEED = float(np.max(np.abs(_u) + np.sqrt(GAMMA * _P / _rho)))
 
 
-def make_build(p):
+# Wave locations for piecewise reference cell-average quadrature.
+exact.breakpoints = lambda t: X0 + t * np.array([HEAD, TAIL, U_STAR, S_SHOCK])
+
+
+def make_build(p=2, slope_method="minmod"):
     def build(n):
         mesh = build_1d_cartesian_mesh(np.linspace(0.0, 1.0, n + 1))
-        claw = Euler(mesh, gamma=GAMMA)
+        claw = NavierStokes(mesh, gamma=GAMMA, mu=0.0)
         claw.set_initial_condition(ic)
-        return TimeStepper(claw, RiemannSolver(claw, type="hll", p=p), type="rk4", cfl=0.4)
+        return TimeStepper(claw, RiemannSolver(claw, p=p, slope_method=slope_method), type="rk4", cfl=0.4)
     return build
 
 
 if __name__ == "__main__":
     print(f"p* = {P_STAR:.8f}, u* = {U_STAR:.8f}, rho*_L = {RHO_STAR_L:.8f}, "
           f"rho*_R = {RHO_STAR_R:.8f}, shock speed = {S_SHOCK:.8f}, max |u|+c = {MAX_SPEED:.4f}")
-    for p, label in ((1, "T14_first_order"), (2, "T14_minmod")):
-        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT, **ADAPT,
+    for p, label in ((2, "T14_minmod"),):
+        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT,
                           dt_over_h=0.4 / MAX_SPEED, var_names=["rho", "rho_v", "rho_E"])

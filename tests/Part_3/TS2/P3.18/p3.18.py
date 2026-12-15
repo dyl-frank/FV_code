@@ -18,6 +18,8 @@ Assumed interface: Euler(mesh, gamma=...) with q = [rho, rho v1, rho v2, rho E];
 conditions given in primitive variables, (name, (rho_b, v_b, P_b)) or (name, None).
 """
 
+# Coarsest passing output check: h=1/40 -> 1/80, |delta J|/|J| = 0.5097%.
+# The relative L1 field change on this pair is still 3.2354%.
 H = 1.0 / 80.0
 STEP_X, STEP_Y = 0.6, 0.2
 

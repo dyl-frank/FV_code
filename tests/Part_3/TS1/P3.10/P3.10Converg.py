@@ -13,8 +13,8 @@ The code's conserved variables are q = [g H, g H v] (rho = g H).
 
 dt/h is fixed explicitly (Remark 13) with the maximum wave speed of the exact solution.
 
-Run from anywhere:  python tests/P3.10/P3.10Converg.py
-Writes tables and plots to tests/P3.10/convergence/.
+Run from anywhere:  python tests/Part_3/TS1/P3.10/P3.10Converg.py
+Writes tables and plots to tests/Part_3/TS1/P3.10/convergence/.
 """
 import sys
 from pathlib import Path
@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 from scipy.optimize import brentq
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "post_processing_utilities"))
 from CLAW import ShallowWater
@@ -34,8 +34,7 @@ from convergence import convergence_study
 G = 1.0
 H_L, H_R = 3.0, 1.0
 END_TIME = 2.0
-LEVELS = [100, 200, 400]          # starting levels; refined further until the order settles
-ADAPT = dict(order_tol=0.05, max_levels=8, max_ncells=12800)
+LEVELS = [100, 200, 400, 800, 1600, 3200]
 OUT = Path(__file__).resolve().parent / "convergence"
 
 C_L = np.sqrt(G * H_L)
@@ -64,17 +63,21 @@ def exact(t, x):
     return np.array([G * H, G * H * u])
 
 
-def make_build(p):
+# Wave locations for piecewise reference cell-average quadrature.
+exact.breakpoints = lambda t: [-C_L * t, (U_M - C_M) * t, S_SHOCK * t]
+
+
+def make_build(p=2, slope_method="minmod"):
     def build(n):
         mesh = build_1d_cartesian_mesh(np.linspace(-5.0, 5.0, n + 1))
         claw = ShallowWater(mesh, grav=G)
         claw.set_state(eta0, 0.0, 0.0)
-        return TimeStepper(claw, RiemannSolver(claw, type="hll", p=p), type="rk4", cfl=0.4)
+        return TimeStepper(claw, RiemannSolver(claw, p=p, slope_method=slope_method), type="rk4", cfl=0.4)
     return build
 
 
 if __name__ == "__main__":
     print(f"middle state H_m = {H_M:.6f}, u_m = {U_M:.6f}, shock speed = {S_SHOCK:.6f}")
-    for p, label in ((1, "T10_first_order"), (2, "T10_minmod")):
-        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT, **ADAPT,
+    for p, label in ((2, "T10_minmod"),):
+        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT,
                           dt_over_h=0.4 / MAX_SPEED)

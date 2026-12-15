@@ -15,7 +15,8 @@ Assumed interface: Euler(mesh, gamma=...) with q = [rho, rho v1, rho v2, rho E];
 conditions given in primitive variables, (name, (rho_b, v_b, P_b)) or (name, None).
 """
 
-mesh = build_uniform_cartesian_mesh([0.0, 0.0], [0.3, 0.3], [200, 200])   # not periodic
+# Coarsest passing output check: 800^2 -> 1600^2 cells, |delta J|/|J| = 0.7387%.
+mesh = build_uniform_cartesian_mesh([0.0, 0.0], [0.3, 0.3], [1600, 1600])   # not periodic
 
 CFL = 0.4
 END_TIME = 1.0

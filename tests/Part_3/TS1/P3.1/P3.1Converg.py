@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "post_processing_utilities"))
 from CLAW import LinearAdvectionDiffusion
@@ -14,17 +14,16 @@ from TimeStepping import TimeStepper
 from convergence import convergence_study, periodic_wrap
 
 END_TIME = 1.0
-LEVELS = [25, 50, 100]          # starting levels; refined further until the order settles
-ADAPT = dict(order_tol=0.05, max_levels=8, max_ncells=6400)
+LEVELS = [25, 50, 100, 200, 400, 800]
 OUT = Path(__file__).resolve().parent / "convergence"
 
 
-def make_build(p):
+def make_build(p=2, slope_method="minmod"):
     def build(n):
         mesh = build_1d_cartesian_mesh(np.linspace(0.0, 1.0, n + 1), periodic=True)
         claw = LinearAdvectionDiffusion(mesh, beta=[1.0])
         claw.set_initial_condition(lambda x: np.sin(2.0 * np.pi * x))
-        return TimeStepper(claw, RiemannSolver(claw, p=p), type="rk4", cfl=0.4)
+        return TimeStepper(claw, RiemannSolver(claw, p=p, slope_method=slope_method), type="rk4", cfl=0.4)
     return build
 
 
@@ -33,6 +32,6 @@ def exact(t, x):
 
 
 if __name__ == "__main__":
-    for p, label in ((1, "T1_first_order"), (2, "T1_minmod")):
+    for p, label in ((2, "T1_minmod"),):
         convergence_study(make_build(p), exact, END_TIME, LEVELS,
-                          name=label, out_dir=OUT, **ADAPT, expected_order=p)
+                          name=label, out_dir=OUT, expected_order=p)

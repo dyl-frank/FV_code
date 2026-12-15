@@ -34,6 +34,7 @@ for nu in nu_vals:
                         0.25 * END_TIME,
                         0.5  * END_TIME,
                         0.75 * END_TIME,
+                        END_TIME
                     ])
 
 

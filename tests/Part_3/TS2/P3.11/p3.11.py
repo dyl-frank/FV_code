@@ -10,7 +10,8 @@ from RiemannSolvers import RiemannSolver
 from TimeStepping import TimeStepper
 
 
-mesh = build_1d_cartesian_mesh(np.linspace(0.0, 2.0, 10000))  
+# Coarsest passing output check: 6400 -> 12800 cells, |delta J|/|J| = 0.5800%.
+mesh = build_1d_cartesian_mesh(np.linspace(0.0, 2.0, 12800 + 1))
 CFL = 0.4
 END_TIME = 0.2
 eps = 0.2

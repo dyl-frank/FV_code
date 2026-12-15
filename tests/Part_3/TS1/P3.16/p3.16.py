@@ -58,7 +58,7 @@ ic = lambda x1, x2: exact(0.0, x1, x2)
 claw = NavierStokes(mesh, gamma=GAMMA, mu=0.0)     # zero viscosity gives euler equations
 claw.set_initial_condition(ic)
 
-solver = RiemannSolver(claw, p=2, slope_method="centered")     # periodic in both directions: no boundary conditions needed
+solver = RiemannSolver(claw, p=2, slope_method="unlim_MUSCL")     # periodic in both directions: no boundary conditions needed
 
 timestepper = TimeStepper(claw, solver, type="rk4", cfl=CFL)
 

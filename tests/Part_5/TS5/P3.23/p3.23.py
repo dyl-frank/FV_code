@@ -18,7 +18,7 @@ q = [rho, rho v1, rho v2, rho E]; ("stickwall", v_wall) is an adiabatic no-slip 
 with velocity v_wall.
 """
 
-mesh = build_uniform_cartesian_mesh([0.0, 0.0], [1.0, 1.0], [50, 50]) 
+mesh = build_uniform_cartesian_mesh([0.0, 0.0], [1.0, 1.0], [80, 80]) 
 
 CFL = 0.8
 END_TIME = 60.0
@@ -43,7 +43,7 @@ for re in reynolds_numbers:
     claw = NavierStokes(mesh, gamma=GAMMA, mu=mu, Pr=PR)
     claw.set_initial_condition(ic)
 
-    solver = RiemannSolver(claw, type="hll", p=2,
+    solver = RiemannSolver(claw, type="hll", p=2, slope_method="unlim_MUSCL",
                            bc={1: ("stickwall", [0.0, 0.0]),
                                2: ("stickwall", [0.0, 0.0]),
                                3: ("stickwall", [0.0, 0.0]),
@@ -53,5 +53,5 @@ for re in reynolds_numbers:
 
     timestepper.run(T_end=END_TIME,
                     output_dir=Path(f"./output.RE.{re}"),
-                    output_every=0,
+                    output_every=500,
                     output_times=[k * END_TIME / 5.0 for k in range(1, 6)])
