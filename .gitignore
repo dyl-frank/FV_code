@@ -224,6 +224,7 @@ __marimo__/
 
 # Notes
 *meeting_notes
+docs/
 
 # Outputs
 *.bin
@@ -232,6 +233,9 @@ __marimo__/
 *.vtk
 *.vtu
 *.pvd
+figures/
+output/
+
 # keep the small bathymetry cache for the tsunami case so nobody has to download it
 !extension/data/bathymetry/*.npz
 
@@ -248,3 +252,4 @@ extension/pce/PCE-RESULTS.*/
 extension/airfoil/MC-RESULTS.*/
 extension/airfoil/PCE-RESULTS.*/
 extension/airfoil/BASE.NREF.*/
+*.sh
