@@ -1,4 +1,6 @@
-"""Problem definitions for the Section 5.2 studies (same data as the drivers in tests/P3.*)."""
+"""Problem definitions for the Section 5.2 studies (same data as the drivers in tests/P3.*).
+
+Every solver and time stepper built here uses the compiled kernels of src/fast_solver.py."""
 import importlib.util
 import sys
 from pathlib import Path
@@ -11,11 +13,30 @@ sys.path.insert(0, str(ROOT / "post_processing_utilities"))
 from CLAW import Euler, LinearAdvectionDiffusion, QuasiOneDEuler, ShallowWater
 from mesh import (build_1d_cartesian_mesh, build_cartesian_mesh, build_uniform_cartesian_mesh,
                   build_unstructured_mesh)
-from RiemannSolvers import RiemannSolver
-from TimeStepping import TimeStepper
+from fast_solver import FastRiemannSolver, FastTimeStepper
 
 CFL = 0.4
 GAMMA = 1.4
+
+
+def solver_for(claw, **kwargs):
+    """FastRiemannSolver, refusing to fall back silently to the NumPy loop."""
+    solver = FastRiemannSolver(claw, **kwargs)
+    assert solver._fast, f"no compiled kernel for {type(claw).__name__} with {kwargs}"
+    return solver
+
+
+def stepper_for(claw, solver, kind="rk4", cfl=CFL):
+    return FastTimeStepper(claw, solver, type=kind, cfl=cfl)
+
+
+def with_fast_solver(stepper, flux=None):
+    """The same setup as a stepper built by a tests/P3.* script (which uses the NumPy classes),
+    on the compiled kernels; flux replaces the script's Riemann solver."""
+    old = stepper.riemann_solver
+    solver = solver_for(stepper.claw, type=flux or old.type, bc=old.bc, p=old.p,
+                        slope_method=old.slope_method)
+    return stepper_for(stepper.claw, solver, stepper.type, stepper.cfl)
 
 
 def load_converg(folder, script):
@@ -46,15 +67,21 @@ TS1 = {
 }
 
 
+# Riemann solvers compared in the TS1 convergence studies, and the one each test script uses (its
+# solutions are the ones plotted)
+SOLVERS = {"rusanov": "Rusanov", "hll": "HLL"}
+TS1_FLUX = {name: "hll" if name in ("T10", "T14", "T16") else "rusanov" for name in TS1}
+
+
 def ts1_module(name):
     return load_converg(*TS1[name][:2])
 
 
-def ts1_builder(name):
+def ts1_builder(name, flux=None):
     mod = ts1_module(name)
-    if name in ("T4", "T16"):                      # these scripts define build(n) directly
-        return mod.build
-    return mod.make_build(1)
+    # T4 and T16 define build(n) directly
+    build = mod.build if name in ("T4", "T16") else mod.make_build(1)
+    return lambda n: with_fast_solver(build(n), flux)
 
 
 # ====================================================================
@@ -69,7 +96,7 @@ def t5(n):
     claw = LinearAdvectionDiffusion(mesh, beta=lambda x, y: np.array(
         [np.sin(4 * np.pi * y), -np.cos(4 * np.pi * x)]))
     claw.set_initial_condition(lambda x, y: np.cos(4 * np.pi * y))
-    return claw, RiemannSolver(claw, type="rusanov")
+    return claw, solver_for(claw, type="rusanov")
 
 
 def bathymetry(x):
@@ -85,7 +112,7 @@ def t11(n, eps=0.2):
     x = mesh.cell_centers[0]
     h, dh = bathymetry(x)
     claw.set_state(np.where((x >= 1.1) & (x <= 1.2), 1.0 + eps, 1.0), h, 0.0, grad_h=dh[None])
-    return claw, RiemannSolver(claw, type="hll", bc={k: ("wall", None) for k in (1, 2)})
+    return claw, solver_for(claw, type="hll", bc={k: ("wall", None) for k in (1, 2)})
 
 
 def t12(n):
@@ -93,7 +120,7 @@ def t12(n):
     claw = ShallowWater(mesh, grav=9.8)
     claw.set_state(lambda x, y: np.where((x - 25) ** 2 + (y - 25) ** 2 <= 121.0, 10.0, 1.0),
                    0.0, [0.0, 0.0])
-    return claw, RiemannSolver(claw, type="hll", bc={k: ("wall", None) for k in (1, 2, 3, 4)})
+    return claw, solver_for(claw, type="hll", bc={k: ("wall", None) for k in (1, 2, 3, 4)})
 
 
 def t15(n):
@@ -104,7 +131,7 @@ def t15(n):
     rl, vl, pl = 27.0 / 7.0, 4.0 * np.sqrt(35.0) / 9.0, 31.0 / 3.0
     claw.set_state(np.where(left, rl, 1.0 + 0.2 * np.sin(5.0 * x)),
                    np.where(left, vl, 0.0)[None], np.where(left, pl, 1.0))
-    return claw, RiemannSolver(claw, type="hll",
+    return claw, solver_for(claw, type="hll",
                                bc={1: ("supin", (rl, [vl], pl)), 2: ("slipwall", None)})
 
 
@@ -117,7 +144,7 @@ def t17(n):
                    np.array([np.select(q, [0.0, 0.8939, 0.8939, 0.0]),
                              np.select(q, [0.0, 0.0, 0.8939, 0.8939])]),
                    np.where(q[0] | q[2], 1.1, 0.35))
-    return claw, RiemannSolver(claw, type="hll", bc={k: ("supout", None) for k in (1, 2, 3, 4)})
+    return claw, solver_for(claw, type="hll", bc={k: ("supout", None) for k in (1, 2, 3, 4)})
 
 
 def t18(n):
@@ -136,7 +163,7 @@ def t18(n):
     mesh = build_unstructured_mesh("hcube", box.node_coords, box.cell_nodes[:, keep], label)
     claw = Euler(mesh, gamma=GAMMA)
     claw.set_state(1.4, [3.0, 0.0], 1.0)
-    return claw, RiemannSolver(claw, type="hll", bc={1: ("supin", (1.4, [3.0, 0.0], 1.0)),
+    return claw, solver_for(claw, type="hll", bc={1: ("supin", (1.4, [3.0, 0.0], 1.0)),
                                                      2: ("supout", None), 3: ("slipwall", None)})
 
 
@@ -146,7 +173,7 @@ def t19(n):
     x, y = mesh.cell_centers
     inside = x + y <= 0.15
     claw.set_state(np.where(inside, 0.125, 1.0), [0.0, 0.0], np.where(inside, 0.14, 1.0))
-    return claw, RiemannSolver(claw, type="hll", bc={k: ("slipwall", None) for k in (1, 2, 3, 4)})
+    return claw, solver_for(claw, type="hll", bc={k: ("slipwall", None) for k in (1, 2, 3, 4)})
 
 
 def _kinetic_swe(c):
@@ -203,5 +230,5 @@ def t13(n, mu, stretched=False):
     claw = QuasiOneDEuler(mesh, area=lambda x: area(mu, x),
                           dAdx=lambda x: 0.4 * (mu - 3.0) * (1.0 - 2.0 * x / 10.0), gamma=GAMMA)
     claw.set_initial_condition(claw.A * claw.to_conservative(np.ones(n), np.zeros((1, n)), np.ones(n)))
-    return claw, RiemannSolver(claw, type="hll", bc={1: ("subin", (1.0, [0.0], 1.0)),
+    return claw, solver_for(claw, type="hll", bc={1: ("subin", (1.0, [0.0], 1.0)),
                                                      2: ("subout", (1.0, [0.0], 0.7))})

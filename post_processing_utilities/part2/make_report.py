@@ -91,47 +91,75 @@ def image(ax, x, values, vmin=None, vmax=None, cmap="viridis", contours=0):
 # ====================================================================
 # TS1
 # ====================================================================
+def pair(values):
+    """Errors of the two Riemann solvers with a common power of ten."""
+    exp = int(np.floor(np.log10(values[0])))
+    return rf"$({'/'.join(f'{v / 10.0 ** exp:.2f}' for v in values)})\,10^{{{exp}}}$"
+
+
+def solver_header(ncols, what):
+    names = r"\,/\,".join(cases.SOLVERS.values())
+    return rf"\multicolumn{{{ncols}}}{{c}}{{{what}: {names}}} \\" + "\n\\midrule\n"
+
+
 def convergence_tables(ts1):
+    """ts1: test -> solver -> study."""
     summary = []
     smooth = {"T1": "smooth", "T2": "discont.", "T3": "smooth", "T4": "smooth", "T8": "discont.",
               "T10": "discont.", "T14": "discont.", "T16": "smooth"}
     for name, res in ts1.items():
-        rows = []
-        for i, var in enumerate(res["var_names"]):
+        ref, rows = next(iter(res.values())), []
+
+        def orders(k, j, i):
+            return " / ".join(f"{res[s]['order'][k][j, i]:.2f}" for s in cases.SOLVERS)
+
+        for i, var in enumerate(ref["var_names"]):
             if rows:
                 rows.append(r"\midrule")
-            for j, n in enumerate(res["n"]):
+            for j, n in enumerate(ref["n"]):
                 cells = [VAR[var] if j == 0 else "",
                          rf"${n}\times{int(round(0.7 * n))}$" if name == "T16" else
-                         (rf"${n}^2$" if name == "T4" else str(n)), sci(res["h"][j])]
+                         (rf"${n}^2$" if name == "T4" else str(n)), sci(ref["h"][j])]
                 for k in ("L1", "L2", "Linf"):
-                    cells += [sci(res["errors"][k][j, i]),
-                              "--" if j == 0 else f"{res['order'][k][j - 1, i]:.2f}"]
+                    cells += [pair([res[s]["errors"][k][j, i] for s in cases.SOLVERS]),
+                              "--" if j == 0 else orders(k, j - 1, i)]
                 rows.append(cells)
             summary.append([name if i == 0 else "", smooth[name] if i == 0 else "", VAR[var],
-                            *(f"{res['order'][k][-1, i]:.2f}" for k in ("L1", "L2", "Linf")),
-                            f"{res['fit']['L1'][i]:.2f}"])
-        table(f"conv_{name}", "llc" + "cr" * 3,
-              r"var. & mesh & $h$ & $\|e\|_1$ & $p_1$ & $\|e\|_2$ & $p_2$ & $\|e\|_\infty$ & $p_\infty$", rows)
-    table("conv_summary", "lllrrrr",
+                            *(orders(k, -1, i) for k in ("L1", "L2", "Linf")),
+                            " / ".join(f"{res[s]['fit']['L1'][i]:.2f}" for s in cases.SOLVERS)])
+        table(f"conv_{name}", "llc" + "cc" * 3,
+              solver_header(9, "errors and orders") +
+              r"var. & mesh & $h$ & $\|e\|_1$ & $p_1$ & $\|e\|_2$ & $p_2$ & $\|e\|_\infty$ & $p_\infty$",
+              rows)
+    table("conv_summary", "lllcccc",
+          solver_header(7, "orders") +
           r"test & solution & var. & $p_1$ & $p_2$ & $p_\infty$ & $p_1$ (fit, all levels)", summary)
 
 
 def convergence_figure(ts1):
-    fig, axes = plt.subplots(2, 4, figsize=(11, 5.6))
+    """Colour: error norm; line type: Riemann solver."""
+    style = {"rusanov": dict(ls="-", marker="o", lw=2.4, ms=4.5),     # wider, so that it stays
+             "hll": dict(ls="--", marker="s", lw=1.4, ms=3.0)}        # visible where they coincide
+    norms = {"L1": ("$L^1$", "C0"), "L2": ("$L^2$", "C1"), "Linf": (r"$L^\infty$", "C2")}
+    fig, axes = plt.subplots(2, 4, figsize=(11, 6.0))
     for ax, (name, res) in zip(axes.flat, ts1.items()):
-        h = res["h"]
-        for k, m in zip(("L1", "L2", "Linf"), "osd"):
-            ax.loglog(h, res["errors"][k][:, 0], m + "-", ms=3.5,
-                      label={"L1": "$L^1$", "L2": "$L^2$", "Linf": r"$L^\infty$"}[k])
-        e0 = res["errors"]["L1"][-1, 0]
-        ax.loglog(h, 0.5 * e0 * (h / h[-1]), "k--", lw=0.8, label="slope 1")
-        ax.loglog(h, 0.5 * e0 * (h / h[-1]) ** 0.5, "k:", lw=0.8, label="slope 1/2")
-        ax.set(title=f"{name} ({VAR[res['var_names'][0]]})", xlabel="$h$", ylabel="error")
+        for s in cases.SOLVERS:
+            for k, (_, c) in norms.items():
+                ax.loglog(res[s]["h"], res[s]["errors"][k][:, 0], color=c, **style[s])
+        ref = res[cases.TS1_FLUX[name]]
+        h, e0 = ref["h"], ref["errors"]["L1"][-1, 0]
+        ax.loglog(h, 0.5 * e0 * (h / h[-1]), color="0.35", ls="-.", lw=0.8)
+        ax.loglog(h, 0.5 * e0 * (h / h[-1]) ** 0.5, color="0.35", ls=":", lw=0.8)
+        ax.set(title=f"{name} ({VAR[ref['var_names'][0]]})", xlabel="$h$", ylabel="error")
         ax.xaxis.set_minor_formatter(NullFormatter())
         ax.xaxis.set_major_locator(LogLocator(base=10, subs=(1.0, 3.0), numticks=8))
         ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}"))
-    axes[0, 0].legend()
+    line = plt.Line2D
+    handles = [line([], [], color="k", label=lab, **style[s]) for s, lab in cases.SOLVERS.items()]
+    handles += [line([], [], color=c, label=lab) for lab, c in norms.values()]
+    handles += [line([], [], color="0.35", ls="-.", label="slope 1"),
+                line([], [], color="0.35", ls=":", label="slope 1/2")]
+    fig.legend(handles=handles, loc="outside lower center", ncol=7)
     savefig(fig, "ts1_convergence")
 
 
@@ -201,24 +229,32 @@ def snapshot_2d(ts1, name, T, line_y, label):
 
 
 def with_fine_t16(ts1):
-    """ts1 with the extra T16 grids of t16_fine.py appended (errors only; snapshots unchanged)."""
-    if not (DATA / "t16_fine.pkl").exists():
+    """ts1 with the extra T16 grids of fine.py appended (errors only; snapshots unchanged). Only
+    the grids that exist for every solver are added."""
+    paths = {s: DATA / f"t16_fine_{s}.pkl" for s in cases.SOLVERS}
+    if not all(p.exists() for p in paths.values()):
         return ts1
-    extra, res = load("t16_fine"), dict(ts1["T16"])
-    res["n"] = list(res["n"]) + extra["n"]
-    res["h"] = np.concatenate([res["h"], extra["h"]])
-    res["errors"] = {k: np.vstack([v, extra["errors"][k]]) for k, v in res["errors"].items()}
-    res["order"] = {k: observed_order(v, res["h"]) for k, v in res["errors"].items()}
-    res["fit"] = {k: np.array([fitted_order(v[:, i], res["h"]) for i in range(v.shape[1])])
-                  for k, v in res["errors"].items()}
-    return {**ts1, "T16": res}
+    extra = {s: load(p.stem) for s, p in paths.items()}
+    count = min(len(e["n"]) for e in extra.values())
+    out = {}
+    for s, e in extra.items():
+        res = dict(ts1["T16"][s])
+        res["n"] = list(res["n"]) + e["n"][:count]
+        res["h"] = np.concatenate([res["h"], e["h"][:count]])
+        res["errors"] = {k: np.vstack([v, e["errors"][k][:count]]) for k, v in res["errors"].items()}
+        res["order"] = {k: observed_order(v, res["h"]) for k, v in res["errors"].items()}
+        res["fit"] = {k: np.array([fitted_order(v[:, i], res["h"]) for i in range(v.shape[1])])
+                      for k, v in res["errors"].items()}
+        out[s] = res
+    return {**ts1, "T16": out}
 
 
 def ts1_all():
-    ts1 = {k: load(f"ts1_{k}") for k in cases.TS1}
-    fine = with_fine_t16(ts1)
+    both = {k: {s: load(f"ts1_{k}_{s}") for s in cases.SOLVERS} for k in cases.TS1}
+    fine = with_fine_t16(both)
     convergence_tables(fine)
     convergence_figure(fine)
+    ts1 = {k: both[k][cases.TS1_FLUX[k]] for k in cases.TS1}     # solutions of the scripts' solver
     one = lambda Q: [Q[0]]
     snapshots_1d(ts1, "T1", ["$q$"], one, (0, 1), 1.0)
     snapshots_1d(ts1, "T2", ["$q$"], one, (-1, 1), 2.0)
@@ -261,7 +297,7 @@ def mesh_label(name, n):
 
 def refinement():
     data = {name: [load(f"ts2_{name}_{n:05d}") for n in spec[1]] for name, spec in cases.TS2.items()}
-    # extra grids of ts2_fine.py (compiled fluxes) enter the tables, not the snapshots
+    # extra grids of fine.py (compiled fluxes) enter the tables, not the snapshots
     extra = {name: [dict(load(p.stem), fine=True) for p in sorted(DATA.glob(f"ts2fine_{name}_*.pkl"))]
              for name in data}
     summary = []
@@ -292,6 +328,7 @@ def refinement():
     axes.flat[-1].axis("off")
     savefig(fig, "ts2_refinement")
     table("refine_summary", "llllrrc",
+          r"\multicolumn{7}{c}{Riemann solver: Rusanov for T5, HLL for the others} \\" "\n" r"\midrule" "\n"
           r"test & output $J$ & finest mesh & $J(T)$ & $|\Delta J|/|J|$ & $L^1$ change & $<1\%$?", summary)
     return data
 
