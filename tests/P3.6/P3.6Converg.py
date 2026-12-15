@@ -25,11 +25,14 @@ from TimeStepping import TimeStepper
 from convergence import convergence_study
 
 OUT = Path(__file__).resolve().parent / "convergence"
-CASES = {            # nu: (levels, end time)
-    1.0e-2: ([50, 100, 200, 400], 4.0),
-    1.0e-1: ([20, 40, 80, 160], 8.0),
-    1.0e+0: ([10, 20, 40, 80], 3.0),
+CASES = {            # nu: (starting levels, end time, max cells)
+    1.0e-2: ([50, 100, 200], 4.0, 800),
+    1.0e-1: ([20, 40, 80], 8.0, 320),
+    1.0e+0: ([10, 20, 40], 3.0, 160),
 }
+# Refine until the observed order changes by < ORDER_TOL; the diffusive time step makes
+# each level ~8x the previous, so the cell caps are tight.
+ORDER_TOL = 0.05
 
 
 def make_exact(nu):
@@ -50,7 +53,8 @@ def make_build(nu, p):
 
 
 if __name__ == "__main__":
-    for nu, (levels, T) in CASES.items():
+    for nu, (levels, T, max_cells) in CASES.items():
         for p, scheme in ((1, "first_order"), (2, "minmod")):
             convergence_study(make_build(nu, p), make_exact(nu), T, levels,
-                              name=f"T6_nu{nu:.0e}_{scheme}", out_dir=OUT, expected_order=p)
+                              name=f"T6_nu{nu:.0e}_{scheme}", out_dir=OUT, expected_order=p,
+                              order_tol=ORDER_TOL, max_ncells=max_cells)

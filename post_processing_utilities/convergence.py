@@ -98,7 +98,9 @@ def error_norms(Q, Q_exact, volumes):
 def convergence_study(build, exact, T_end, levels, *,
                       name="problem", out_dir="convergence",
                       dt_over_h=None, n_quad=3, var_names=None,
-                      expected_order=None, plot=True, save_solutions=False, verbose=True):
+                      expected_order=None, plot=True, save_solutions=False, verbose=True,
+                      order_tol=None, order_norm="L1", refine_factor=2, max_levels=8,
+                      max_ncells=None, n_keep=None, min_levels=4):
     """Run ``build(n)`` for every n in ``levels`` to ``T_end`` and measure the error.
 
     Parameters
@@ -107,11 +109,25 @@ def convergence_study(build, exact, T_end, levels, *,
     exact : callable (t, x0, x1, ...) -> (n_vars, npts) or (npts,).
     T_end : time at which the error is measured (Remark 11: T, or t*/2 for T8).
     levels : at least two refinement parameters (the spec asks for >= 4), coarse to fine.
+        In adaptive mode these are the starting levels.
     dt_over_h : fix dt = dt_over_h * h_min on every level (Remark 13); None uses CFL.
     n_quad : Gauss points per direction for exact cell averages (1 = cell centers).
     var_names : labels for the components of Q (default: claw.var_names).
     expected_order : drawn as a reference slope and checked in the summary.
     save_solutions : also write each level's solution.npz to out_dir/<name>_n<n>/.
+
+    Adaptive refinement (enabled by ``order_tol``)
+    ----------------------------------------------
+    order_tol : after ``levels`` are run, keep refining (n -> refine_factor * n) until the
+        observed ``order_norm`` order changes by less than order_tol between the last two
+        level pairs (max over variables). The given levels are always all run.
+    max_levels : hard cap on the total number of levels run.
+    min_levels : never stop on a settled order before this many levels (spec: >= 4).
+    max_ncells : do not run a level whose mesh has more cells than this.
+    n_keep : thin the levels to this many (log-evenly spaced in h, coarsest and finest
+        always kept) for the table, fit and plots. Default: 4 in adaptive mode, all
+        otherwise. The full set is always written to <name>_convergence_full.txt and
+        returned under res["all"].
 
     Returns
     -------
@@ -121,22 +137,28 @@ def convergence_study(build, exact, T_end, levels, *,
         "order"[norm]                : (nlevels - 1, n_vars) observed order between levels
         "fit"[norm]                  : (n_vars,) least-squares slope over all levels
         "x", "Q", "Q_exact"          : per-level cell centers, final solution, exact averages
-        "var_names"
+        "var_names", "converged" (adaptive: order settled), "all" (unthinned results)
     Also writes <name>_convergence.pdf, <name>_solutions.pdf (1D/2D), and a text table
     <name>_convergence.txt plus a LaTeX table <name>_convergence.tex into out_dir.
     """
     levels = list(levels)
     if len(levels) < 2:
         raise ValueError("need at least two refinement levels")
+    adaptive = order_tol is not None
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     res = {"n": levels, "h": [], "ncells": [], "x": [], "Q": [], "Q_exact": [],
            "errors": {k: [] for k in NORMS}, "failed_levels": []}
 
-    for n in levels:
+    while queue and len(raw["n"]) < max_levels:
+        n = queue.pop(0)
         stepper = build(n)
         claw, mesh = stepper.claw, stepper.claw.mesh
+        if max_ncells is not None and mesh.ncells > max_ncells and len(raw["n"]) >= 2:
+            if verbose:
+                print(f"[{name}] n = {n}: {mesh.ncells} cells > max_ncells = {max_ncells}, stopping")
+            break
         h = mesh_size(mesh)
         if dt_over_h is not None:
             dt_fixed = dt_over_h * float(mesh.cell_widths.min())
@@ -159,35 +181,86 @@ def convergence_study(build, exact, T_end, levels, *,
             errs = {k: np.full(claw.n_vars, np.nan) for k in NORMS}
             print(f"[{name}] FAILED at n={n}: non-finite state or error; order unavailable", flush=True)
 
-        res["h"].append(h)
-        res["ncells"].append(mesh.ncells)
-        res["x"].append(mesh.cell_centers)
-        res["Q"].append(Q)
-        res["Q_exact"].append(Q_ex)
+        raw["n"].append(n)
+        raw["h"].append(h)
+        raw["ncells"].append(mesh.ncells)
+        raw["x"].append(mesh.cell_centers)
+        raw["Q"].append(Q)
+        raw["Q_exact"].append(Q_ex)
         for k in NORMS:
-            res["errors"][k].append(errs[k])
+            raw["errors"][k].append(errs[k])
+
+        msg = ""
+        if adaptive and len(raw["n"]) >= 3:
+            order = observed_order(np.array(raw["errors"][order_norm]), np.array(raw["h"]))
+            change = float(np.nanmax(np.abs(order[-1] - order[-2])))
+            converged = bool(np.isfinite(change) and change < order_tol
+                             and len(raw["n"]) >= min_levels)
+            msg = f"  {order_norm} order = {np.nanmax(order[-1]):.3f}  change = {change:.3f}"
         if verbose:
             print(f"[{name}] n = {n:>6}  ncells = {mesh.ncells:>8}  h = {h:.3e}  "
-                  + "  ".join(f"{k} = {errs[k].max():.3e}" for k in NORMS))
+                  + "  ".join(f"{k} = {errs[k].max():.3e}" for k in NORMS) + msg)
+        if adaptive and not queue:
+            if converged:
+                break
+            queue.append(int(round(n * refine_factor)))
 
-    res["h"] = np.array(res["h"])
-    res["errors"] = {k: np.array(v) for k, v in res["errors"].items()}         # (nlevels, n_vars)
-    res["order"] = {k: observed_order(v, res["h"]) for k, v in res["errors"].items()}
-    res["fit"] = {k: np.array([fitted_order(v[:, i], res["h"]) for i in range(v.shape[1])])
-                  for k, v in res["errors"].items()}
-    res["var_names"] = list(var_names or getattr(claw, "var_names", None)
-                            or [f"q{i}" for i in range(claw.n_vars)])
-    res["T_end"] = t_final
-    res["expected_order"] = expected_order
+    if adaptive and not converged and verbose:
+        print(f"[{name}] warning: {order_norm} order did not settle to within {order_tol} "
+              f"in {len(raw['n'])} levels")
+
+    raw["h"] = np.array(raw["h"])
+    raw["errors"] = {k: np.array(v) for k, v in raw["errors"].items()}         # (nlevels, n_vars)
+    meta = {"var_names": list(var_names or getattr(claw, "var_names", None)
+                              or [f"q{i}" for i in range(claw.n_vars)]),
+            "T_end": t_final, "expected_order": expected_order}
+
+    full = _finish(raw, range(len(raw["n"])), meta)
+    if n_keep is None:
+        n_keep = 4 if adaptive else len(raw["n"])
+    res = _finish(raw, thin_indices(raw["h"], n_keep), meta)
+    res["all"] = full
+    res["converged"] = converged if adaptive else None
 
     table = format_table(res, name)
     (out_dir / f"{name}_convergence.txt").write_text(table)
     (out_dir / f"{name}_convergence.tex").write_text(format_latex(res, name))
+    if len(full["n"]) != len(res["n"]):
+        (out_dir / f"{name}_convergence_full.txt").write_text(format_table(full, name + " (all levels)"))
     if verbose:
         print(table)
     if plot:
         plot_convergence(res, name, out_dir / f"{name}_convergence.pdf")
         plot_solutions(res, name, out_dir / f"{name}_solutions.pdf")
+    return res
+
+
+def thin_indices(h, n_keep):
+    """Indices of about n_keep levels, evenly spaced in log(h); first and last always kept."""
+    nlev = len(h)
+    if n_keep >= nlev:
+        return list(range(nlev))
+    n_keep = max(n_keep, 2)
+    logh = np.log(np.asarray(h, dtype=float))
+    targets = np.linspace(logh[0], logh[-1], n_keep)
+    keep = {0, nlev - 1}
+    for t in targets[1:-1]:
+        free = [i for i in range(nlev) if i not in keep]
+        keep.add(min(free, key=lambda i: abs(logh[i] - t)))
+    return sorted(keep)
+
+
+def _finish(raw, idx, meta):
+    """Results restricted to levels idx, with orders and fits recomputed on that subset."""
+    idx = list(idx)
+    res = {"n": [raw["n"][i] for i in idx], "h": raw["h"][idx],
+           "ncells": [raw["ncells"][i] for i in idx],
+           "x": [raw["x"][i] for i in idx], "Q": [raw["Q"][i] for i in idx],
+           "Q_exact": [raw["Q_exact"][i] for i in idx],
+           "errors": {k: v[idx] for k, v in raw["errors"].items()}, **meta}
+    res["order"] = {k: observed_order(v, res["h"]) for k, v in res["errors"].items()}
+    res["fit"] = {k: np.array([fitted_order(v[:, i], res["h"]) for i in range(v.shape[1])])
+                  for k, v in res["errors"].items()}
     return res
 
 

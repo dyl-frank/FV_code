@@ -4,11 +4,13 @@
     python post_processing_utilities/part2/run.py ts2_T17    # only jobs whose name starts so
     python post_processing_utilities/part2/run.py --resume   # only jobs without stored results
 
-Then build the figures, tables and LaTeX with make_report.py.
+The TS1 studies run once per Riemann solver. Then run fine.py (extra fine grids) and
+make_report.py (figures and tables).
 """
 import os
 
-for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+for _v in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS",
+           "NUMBA_NUM_THREADS"):          # the jobs already run one per process
     os.environ.setdefault(_v, "1")
 
 import pickle
@@ -22,7 +24,6 @@ import numpy as np
 
 import cases
 from convergence import convergence_study
-from TimeStepping import TimeStepper
 
 DATA = Path(__file__).resolve().parent / "data"
 TOL = 1e-10
@@ -35,21 +36,21 @@ def save(name, obj):
 
 
 def integrate(claw, solver, times):
-    stepper = TimeStepper(claw, solver, type="rk4", cfl=cases.CFL)
+    stepper = cases.stepper_for(claw, solver)
     with tempfile.TemporaryDirectory() as tmp:
         stepper.run(T_end=times[-1], output_times=times, output_dir=Path(tmp))
         d = np.load(Path(tmp) / "solution.npz")
         return d["t"], d["Q"]
 
 
-def ts1(name):
+def ts1(name, solver):
     folder, script, levels, T, rate, names = cases.TS1[name]
     mod = cases.ts1_module(name)
     with tempfile.TemporaryDirectory() as tmp:
-        res = convergence_study(cases.ts1_builder(name), mod.exact, T, levels, name=name,
+        res = convergence_study(cases.ts1_builder(name, flux=solver), mod.exact, T, levels, name=name,
                                 out_dir=tmp, dt_over_h=None if rate is None else rate(mod),
                                 var_names=names, plot=False)
-    save(f"ts1_{name}", res)
+    save(f"ts1_{name}_{solver}", res)
 
 
 def t8_snapshots():
@@ -98,7 +99,7 @@ def lake(n):
 def nozzle(n, mu, local, stretched):
     """March to steady state; stop when the residual has dropped by TOL."""
     claw, solver = cases.t13(n, mu, stretched)
-    stepper = TimeStepper(claw, solver, type="rk4", cfl=cases.CFL)
+    stepper = cases.stepper_for(claw, solver)
     mesh = claw.mesh
     V, dx = mesh.cell_volumes, mesh.cell_widths[0]
     history, converged = [], False
@@ -127,7 +128,8 @@ def nozzle(n, mu, local, stretched):
 
 def jobs():
     """(name, cost estimate, function, args); the expensive ones are started first."""
-    out = [(f"ts1_{k}", {"T16": 900, "T4": 300, "T3": 200}.get(k, 30), ts1, (k,)) for k in cases.TS1]
+    out = [(f"ts1_{k}_{s}", {"T16": 900, "T4": 300, "T3": 200}.get(k, 30), ts1, (k, s))
+           for k in cases.TS1 for s in cases.SOLVERS]
     out.append(("snap_T8", 5, t8_snapshots, ()))
     for name, (_, levels, _, _) in cases.TS2.items():
         dim = 1 if name in ("T11", "T15") else 2

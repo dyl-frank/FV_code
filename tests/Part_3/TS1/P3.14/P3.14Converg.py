@@ -30,7 +30,8 @@ from convergence import convergence_study
 GAMMA = 1.4
 END_TIME = 0.2
 X0 = 0.5
-LEVELS = [100, 200, 400, 800, 1600]
+LEVELS = [100, 200, 400]          # starting levels; refined further until the order settles
+ADAPT = dict(order_tol=0.05, max_levels=8, max_ncells=12800)
 OUT = Path(__file__).resolve().parent / "convergence"
 
 RHO_L, U_L, P_L = 1.0, 0.0, 1.0
@@ -109,5 +110,5 @@ if __name__ == "__main__":
     print(f"p* = {P_STAR:.8f}, u* = {U_STAR:.8f}, rho*_L = {RHO_STAR_L:.8f}, "
           f"rho*_R = {RHO_STAR_R:.8f}, shock speed = {S_SHOCK:.8f}, max |u|+c = {MAX_SPEED:.4f}")
     for p, label in ((1, "T14_first_order"), (2, "T14_minmod")):
-        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT,
+        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT, **ADAPT,
                           dt_over_h=0.4 / MAX_SPEED, var_names=["rho", "rho_v", "rho_E"])

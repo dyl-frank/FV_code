@@ -245,3 +245,6 @@ extension/pce/results/
 extension/pce/figures/
 extension/monte_carlo/MC-RESULTS.*/
 extension/pce/PCE-RESULTS.*/
+extension/airfoil/MC-RESULTS.*/
+extension/airfoil/PCE-RESULTS.*/
+extension/airfoil/BASE.NREF.*/
