@@ -16,8 +16,8 @@ automatically, and production source is never edited.
 
 | Target test | Injected bug in `Reconstruct.py` | Observed detection |
 | --- | --- | --- |
-| `LinearReconstructionTests.test_uniform_interior_linear_exactness` in `tests/Part3_tests/unit/test_reconstruction.py` | Change both face displacements from `0.5 * width * slope` to `0.25 * width * slope`, halving the reconstructed slope. | All four face subtests fail the `1e-12` absolute tolerance. Maximum absolute errors are `0.0125` on x faces and `0.035` on y faces. |
-| `T1AccuracyRegressionTests.test_coarse_grid_observed_l1_order_at_least_1_9` in `tests/Part3_tests/regressions/test_t1_accuracy.py` | Change `if p == 1:` to `if p in (1, 2):`, incorrectly sending second-order requests through piecewise-constant reconstruction. | Observed L1 order drops to `0.744062`, below the required `1.9`. Errors on 25 and 50 cells are approximately `0.3477422` and `0.2076215`. |
+| `LinearReconstructionTests.test_uniform_interior_linear_exactness` in `tests/unit/Part3/test_reconstruction.py` | Change both face displacements from `0.5 * width * slope` to `0.25 * width * slope`, halving the reconstructed slope. | All four face subtests fail the `1e-12` absolute tolerance. Maximum absolute errors are `0.0125` on x faces and `0.035` on y faces. |
+| `T1AccuracyRegressionTests.test_coarse_grid_observed_l1_order_at_least_1_9` in `tests/regressions/Part3/test_t1_accuracy.py` | Change `if p == 1:` to `if p in (1, 2):`, incorrectly sending second-order requests through piecewise-constant reconstruction. | Observed L1 order drops to `0.744062`, below the required `1.9`. Errors on 25 and 50 cells are approximately `0.3477422` and `0.2076215`. |
 
 Both healthy runs passed and both injected bugs were caught when verified.
 The inner `FAILED` reports show the intended detection. The final outer

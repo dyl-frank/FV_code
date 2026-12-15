@@ -12,7 +12,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "tests" / "unit"))
 from unit_test_support import CompactTestRunner
 
 
@@ -57,7 +57,7 @@ class Part5BugInjectionTests(unittest.TestCase):
         # On a uniform mesh hl=hr=h. Using hl+hr instead of (hl+hr)/2
         # doubles the center distance and halves the normal face derivative.
         self.check_bug_is_caught(
-            "tests/Part5_tests/unit/test_face_gradients.py",
+            "tests/unit/Part5/test_face_gradients.py",
             "LinearFaceGradientTests.test_uniform_interior_faces",
             "RiemannSolvers.py",
             '                corr = (qr - Q) / (0.5 * (hl + hr)) - np.einsum("mdk,dk->mk", gavg, n)\n',
@@ -69,7 +69,7 @@ class Part5BugInjectionTests(unittest.TestCase):
         # A coefficient scaling bug changes the effective nu from 0.1 to 0.05.
         # The regression still compares against its original nu=0.1 solution.
         self.check_bug_is_caught(
-            "tests/Part5_tests/regressions/test_t6_steady.py",
+            "tests/regressions/Part5/test_t6_steady.py",
             "T6SteadyRegressionTests.test_coarse_solution_matches_analytical_steady_state",
             "CLAW.py",
             "        self.nu = self.eval_at_cell_centers(nu) if callable(nu) else nu\n",

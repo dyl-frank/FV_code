@@ -1,145 +1,47 @@
-# Unit and regression tests: Parts 2–5
+# Unit and regression tests: Parts 2-5
 
-Run all commands from the repository root (`FV_code/`). The commands below
-exclude refinement studies, convergence diagnostics, and order-of-accuracy tests,
-except for the explicitly included Part 3 T1 accuracy regression.
-They use Python's built-in `unittest`; pytest is not required.
-
-## Setup
-
-Use your existing project environment, or create one:
+Run everything with one command from the repository root (`FV_code/`):
 
 ```bash
-python -m venv .venv
-source .venv/bin/activate
-python -m pip install numpy scipy matplotlib
+python run_tests.py              # all unit + regression tests, then bug injection
+python run_tests.py --fast       # skip the bug-injection steps
+python run_tests.py -v           # full output of every step instead of one line each
+python run_tests.py --drivers    # additionally run the p3.x.py problem drivers (slow)
 ```
 
-On systems where Python is named `python3`, substitute `python3` for `python`.
-The test scripts add the source directory to the import path themselves.
-Keep the supplied meshes in `cfdedu_py/mesh/meshes/` for Part 4.
+Convergence studies are not part of that command (`python tests/run_all.py --kind converg`).
+Everything uses Python's built-in `unittest`; pytest is not required. Keep the supplied meshes in
+`cfdedu_py/mesh/meshes/` for Part 4.
 
-## Part 2
+## What `run_tests.py` runs
 
-Unit checks for fluxes, Jacobians/eigendecompositions, boundary conditions, and
-discrete conservation:
+| Step | Script | Content |
+|---|---|---|
+| 1 | `src/run_tests.py` | unit tests Parts 2-5, regressions T1, T4, T6, T8, T14, fast solver vs NumPy, bug injection (`src/mutation_tests.py`) |
+| 2 | `tests/Part2_tests/test_part2.py` | fluxes, Jacobians, boundary functions, conservation, time-integrator order, T1/T8/T14/T11 regressions |
+| 3 | `tests/Part3_tests/test_part3.py` | linear reconstruction |
+| 4 | `tests/Part4_tests/test_part4.py` | meshes, unstructured = Cartesian, free stream, T21 conservation, T4/T21 regressions |
+| 5 | `tests/unit/run_tests.py` | Part 3 (reconstruction, limiters, T2 total variation) and Part 5 (face gradients, viscous boundaries, manufactured viscous flux) unit tests |
+| 6 | `tests/regressions/Part3/test_t1_accuracy.py`, `tests/regressions/Part5/test_t6_steady.py` | T1 order of accuracy (>= 1.9), T6 steady state |
+| 7 | `tests/Part3_tests/bug_injections/`, `tests/Part5_tests/bug_injections/` | each runs a test on a healthy and on a bug-injected temporary copy of `src/` |
 
-```bash
-python tests/Part2_tests/test_part2.py \
-  FluxTests JacobianTests BoundaryTests ConservationTests
-```
-
-Stored-value regressions for T1, T8, T14, and the T11 lake-at-rest case:
-
-```bash
-python tests/Part2_tests/test_part2.py RegressionTests
-```
-
-These regression checks compare fixed-resolution results against stored values;
-they do not run a convergence study. Keep the existing driver modules at
-`tests/Part_3/TS1/P3.1/P3.1Converg.py`,
-`tests/Part_3/TS1/P3.8/P3.8Converg.py`, and
-`tests/Part_3/TS1/P3.14/P3.14Converg.py`: the regressions import their problem definitions
-without running their convergence-study entry points.
-
-The time-integrator order test is omitted because it measures convergence order.
-
-## Part 3
-
-Unit checks for linear reconstruction, limiters, boundary stencils, periodic
-connectivity, and stepwise total-variation preservation:
+## Running one group or test
 
 ```bash
-python tests/Part3_tests/test_part3.py
-python tests/Part3_tests/unit/test_reconstruction.py
-python tests/Part3_tests/unit/test_limiters.py
-python tests/Part3_tests/unit/test_t2_total_variation.py
-```
-
-The total-variation test reads the initial-condition definition from
-`tests/Part_3/TS1/P3.2/p3.2.py`; it does not execute that driver.
-
-T1 accuracy regression for periodic sine advection with unlimited MUSCL
-reconstruction:
-
-```bash
-python tests/Part3_tests/regressions/test_t1_accuracy.py
-```
-
-This regression uses 25 and 50 cells and requires observed L1 order of at least
-1.9. It is the included exception to the exclusion of convergence checks.
-
-The scalar-advection and Euler entropy-wave convergence diagnostics and TS2
-refinement/plotting tests are excluded. Avoid the general
-`tests/run_tests.py Part3` command for this selection, since it includes the
-convergence diagnostics.
-
-## Part 4
-
-Unit checks for mesh geometry/connectivity, equivalence between Cartesian and
-unstructured meshes, free-stream preservation, and conservation:
-
-```bash
-python tests/Part4_tests/test_part4.py \
-  MeshSanityTests UnstructuredEqualsCartesianTests ConservationTests
-```
-
-Stored-value regressions for the coarse unstructured T4 and T21 cases:
-
-```bash
+python tests/unit/run_tests.py Part3          # or Part5
+python tests/Part2_tests/test_part2.py FluxTests JacobianTests
 python tests/Part4_tests/test_part4.py RegressionTests
+python src/run_tests.py -k Fast -v
+python tests/unit/Part5/test_face_gradients.py LinearFaceGradientTests.test_uniform_interior_faces
 ```
 
-To run both sets together:
+A successful run ends with `OK` and exits with status zero.
 
-```bash
-python tests/Part4_tests/test_part4.py
-```
+## Convergence diagnostics (not in `run_tests.py`)
 
-## Part 5
-
-Run all Part 5 solver unit tests (face gradients, viscous boundary consistency,
-and manufactured viscous fluxes):
-
-```bash
-python tests/run_tests.py Part5
-```
-
-Equivalently, run the modules individually:
-
-```bash
-python tests/Part5_tests/unit/test_face_gradients.py
-python tests/Part5_tests/unit/test_viscous_boundary_consistency.py
-python tests/Part5_tests/unit/test_viscous_flux_accuracy.py
-```
-
-Additional unit checks for saved geometry, weighted integrals, and zero-reference
-handling, selecting only methods unrelated to refinement comparisons:
-
-```bash
-python tests/Part5_tests/test_integrated_checks.py \
-  IntegratedChecks.test_nonuniform_saved_geometry_and_cell_order \
-  IntegratedChecks.test_kinetic_energy_uses_density_and_volume \
-  IntegratedChecks.test_zero_reference_does_not_invent_percentage
-```
-
-Fixed-resolution T6 regression against the analytical steady state:
-
-```bash
-python tests/Part5_tests/regressions/test_t6_steady.py
-```
-
-## Running one test and reading results
-
-Append a class or `ClassName.test_method` to a direct test-script command, for
-example:
-
-```bash
-python tests/Part5_tests/unit/test_face_gradients.py \
-  LinearFaceGradientTests.test_uniform_interior_faces
-```
-
-A successful invocation ends with `OK` and exits with status zero. Failures and
-errors exit with a nonzero status. Numerical diagnostics and temporary simulation
-output may also be printed. No precomputed refinement-study outputs are needed
-for the commands in this guide.
+`tests/Part3_tests/unit/test_scalar_advection_convergence.py` and
+`tests/Part3_tests/unit/test_euler_entropy_wave.py` report convergence rates and have no pass/fail
+order threshold. `tests/Part3_tests/test_ts2_refinement.py`, `tests/Part3_tests/test_plot_ts2.py` and
+`tests/Part5_tests/test_integrated_checks.py` check the TS2/TS4 refinement and plotting helpers;
+the last one needs `post_processing_utilities/part5/integrated_checks.py`, which is not in the
+repository.

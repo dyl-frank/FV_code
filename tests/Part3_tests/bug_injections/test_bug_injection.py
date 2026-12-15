@@ -13,7 +13,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT / "tests" / "unit"))
 from unit_test_support import CompactTestRunner
 
 
@@ -58,7 +58,7 @@ class Part3BugInjectionTests(unittest.TestCase):
         # A missing factor of two in the face displacement destroys linear
         # exactness while preserving the constant part of the field.
         self.check_bug_is_caught(
-            "tests/Part3_tests/unit/test_reconstruction.py",
+            "tests/unit/Part3/test_reconstruction.py",
             "LinearReconstructionTests.test_uniform_interior_linear_exactness",
             "        faces[:, minus] -= 0.5 * width * slope\n"
             "        faces[:, plus] += 0.5 * width * slope\n",
@@ -71,7 +71,7 @@ class Part3BugInjectionTests(unittest.TestCase):
         # Accidentally dispatching p=2 to the p=1 branch discards MUSCL slopes
         # and reduces the observed spatial convergence rate to about one.
         self.check_bug_is_caught(
-            "tests/Part3_tests/regressions/test_t1_accuracy.py",
+            "tests/regressions/Part3/test_t1_accuracy.py",
             "T1AccuracyRegressionTests.test_coarse_grid_observed_l1_order_at_least_1_9",
             "    if p == 1:\n",
             "    if p in (1, 2):\n",

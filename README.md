@@ -4,6 +4,27 @@ Finite volume code for CFD class final project
 # Conventions
 - Indexing first in component, then space index.
 
+# Tests
+One command, run from the repository root, runs every unit and regression test (Parts 2-5) and
+then the bug-injection check. It is deterministic. It takes about 15 s once numba's kernel cache is
+warm; the very first run on a fresh checkout (or after editing `src/fast_solver.py`) also compiles the
+kernels, which takes about 2 minutes.
+
+```
+python run_tests.py              # unit + regression tests, then bug injection; exit code 0 = all pass
+python run_tests.py --fast       # same without the bug-injection check
+python run_tests.py -v           # full output of every step instead of one line each
+python run_tests.py --drivers    # additionally run the tests/*/p3.x.py problem drivers (slow)
+```
+
+It runs, in order: `src/run_tests.py` (unit tests, regression tests T1, T4, T6, T8, T14, fast-solver
+vs NumPy, and `src/mutation_tests.py`, which injects 61 plausible bugs one at a time and requires each
+to be caught), `tests/Part2_tests/test_part2.py`, `tests/Part3_tests/test_part3.py`,
+`tests/Part4_tests/test_part4.py`, `tests/unit/run_tests.py` (Part 3 and 5 unit tests) and the
+regressions in `tests/regressions/` (Part 3 T1, Part 5 T6). A summary at the end lists each step.
+Options for single groups or tests: `python src/run_tests.py -k <text> -v`. Convergence studies are
+not part of this command; run them with `python tests/run_all.py --kind converg`.
+
 # Meshes
 Meshes are N-dimensional, cell-centered finite volume meshes (`src/mesh.py`).
 
