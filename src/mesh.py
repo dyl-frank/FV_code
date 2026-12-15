@@ -389,3 +389,128 @@ def build_unstructured_mesh(element_type: str, node_coords: np.ndarray, cell_nod
     if np.any(mesh.cell_volumes <= 0):
         warnings.warn("mesh has cells with non-positive volume")
     return mesh
+
+
+def build_jittered_line_mesh(lower: float, upper: float, ncells: int, periodic: bool = False,
+                             jitter: float = 0.0, seed: int = 0) -> Mesh:
+    """1D mesh of [lower, upper] with ``ncells`` line "simp" cells of random size: the interior
+    nodes of a uniform mesh are moved by up to jitter/2 of the cell size (0 = uniform; keep it
+    < 1). The end nodes stay fixed. Being "simp" cells, it runs through the unstructured
+    (simplex) code path rather than the Cartesian one.
+
+    periodic : connect the two end faces through the neighbor arrays (needs >= 2 cells).
+    Boundary labels when not periodic follow build_cartesian_mesh: 1 = left end, 2 = right end.
+    """
+    if periodic and ncells < 2:
+        raise ValueError("a periodic line needs at least 2 cells")
+    h = (upper - lower) / ncells
+    x = lower + h * np.arange(ncells + 1, dtype=float)
+    if jitter > 0.0:
+        x[1:-1] += jitter * h * np.random.default_rng(seed).uniform(-0.5, 0.5, ncells - 1)
+    x[-1] = upper
+    if np.any(np.diff(x) <= 0.0):
+        raise ValueError("jitter too large: some cells have non-positive length")
+    cell_nodes = np.vstack([np.arange(ncells), np.arange(1, ncells + 1)])
+    mesh = Mesh("simp", x[None, :], cell_nodes)
+
+    end_node = {}                                     # boundary (face, cell) at node 0 and node ncells
+    for face, cell in np.argwhere(mesh.neighbor_cell < 0):
+        end_node[int(cell_nodes[mesh.face_nodes[0, face], cell])] = (face, cell)
+    (fl, cl), (fr, cr) = end_node[0], end_node[ncells]
+    labels = -np.ones((mesh.nfaces, mesh.ncells), dtype=int)
+    if periodic:
+        mesh.neighbor_cell[fl, cl], mesh.neighbor_face[fl, cl] = cr, fr
+        mesh.neighbor_cell[fr, cr], mesh.neighbor_face[fr, cr] = cl, fl
+    else:
+        labels[fl, cl], labels[fr, cr] = 1, 2
+    mesh.boundary_labels = labels
+    mesh.periodic = bool(periodic)
+    return mesh
+
+
+def build_triangulated_box_mesh(lower: list[float], upper: list[float], cells_per_dim: list[int],
+                                periodic: bool | list[bool] = False, jitter: float = 0.0,
+                                seed: int = 0) -> Mesh:
+    """2D triangle ("simp") mesh of the box [lower, upper]: each of the n1 x n2 squares is split
+    into two triangles, with the diagonal direction alternating like a checkerboard (no preferred
+    direction).
+
+    periodic : one bool, or one per direction. Faces on opposite sides are connected through the
+        neighbor arrays (like build_cartesian_mesh); the nodes themselves are not merged, so every
+        triangle keeps its true geometry. Needs at least 2 cells in each periodic direction.
+    jitter : random node displacement as a fraction of the cell size in each direction (0 =
+        regular split squares; keep it <= 0.3 so no triangle inverts). Periodic images of a node
+        move together; nodes on non-periodic sides only slide along them.
+    seed : random seed for the jitter (the same arguments always give the same mesh).
+
+    Boundary labels on non-periodic sides follow build_cartesian_mesh: 1 = x_0 min,
+    2 = x_1 min, 3 = x_0 max, 4 = x_1 max.
+    """
+    lower, upper = np.asarray(lower, dtype=float), np.asarray(upper, dtype=float)
+    n = np.asarray(cells_per_dim, dtype=int)
+    if lower.shape != (2,) or upper.shape != (2,) or n.shape != (2,):
+        raise ValueError("build_triangulated_box_mesh is 2D: give two bounds and two cell counts")
+    per = np.broadcast_to(np.asarray(periodic, dtype=bool), (2,))
+    if np.any(per & (n < 2)):
+        raise ValueError("a periodic direction needs at least 2 cells")
+    h = (upper - lower) / n
+
+    # Lattice index (i, j) of every node; node number = i + (n1 + 1) j
+    lattice = np.indices(tuple(n + 1)).reshape(2, -1, order="F")                   # (2, nnodes)
+    wrapped = lattice.copy()                                                        # periodic images share an index
+    for k in range(2):
+        if per[k]:
+            wrapped[k] %= n[k]
+    image = wrapped[0] + (n[0] + 1) * wrapped[1]                                    # one id per periodic class
+
+    node_coords = lower[:, None] + lattice * h[:, None]
+    if jitter > 0.0:
+        rng = np.random.default_rng(seed)
+        shift = rng.uniform(-0.5, 0.5, (2, node_coords.shape[1]))[:, image] * jitter * h[:, None]
+        for k in range(2):
+            if not per[k]:                                                          # stay on the side
+                shift[k, (lattice[k] == 0) | (lattice[k] == n[k])] = 0.0
+        node_coords = node_coords + shift
+
+    # Two counter-clockwise triangles per square, diagonal alternating with (i + j) % 2
+    i, j = np.indices(tuple(n)).reshape(2, -1, order="F")
+    a = i + (n[0] + 1) * j
+    b, c = a + 1, a + n[0] + 1
+    d = c + 1
+    even = (i + j) % 2 == 0
+    first = np.where(even, [a, b, d], [a, b, c])
+    second = np.where(even, [a, d, c], [b, d, c])
+    cell_nodes = np.concatenate([first, second], axis=1)                            # (3, 2 n1 n2)
+
+    xy = node_coords[:, cell_nodes]                                                 # (2, 3, ncells)
+    signed_area = 0.5 * ((xy[0, 1] - xy[0, 0]) * (xy[1, 2] - xy[1, 0])
+                         - (xy[0, 2] - xy[0, 0]) * (xy[1, 1] - xy[1, 0]))
+    if np.any(signed_area <= 0.0):
+        raise ValueError("jitter too large: some triangles are inverted or degenerate")
+
+    mesh = Mesh("simp", node_coords, cell_nodes)          # interior faces matched by node numbers
+
+    # Connect the faces on opposite periodic sides (same nodes up to periodic images)
+    neighbor_cell, neighbor_face = mesh.neighbor_cell.copy(), mesh.neighbor_face.copy()
+    if per.any():
+        partner = {}
+        for face, cell in np.argwhere(neighbor_cell < 0):
+            key = tuple(sorted(image[cell_nodes[mesh.face_nodes[:, face], cell]]))
+            partner.setdefault(key, []).append((face, cell))
+        for pair in partner.values():
+            if len(pair) == 2:
+                (f1, c1), (f2, c2) = pair
+                neighbor_cell[f1, c1], neighbor_face[f1, c1] = c2, f2
+                neighbor_cell[f2, c2], neighbor_face[f2, c2] = c1, f1
+    mesh.neighbor_cell, mesh.neighbor_face = neighbor_cell, neighbor_face
+
+    # Labels on the remaining (non-periodic) boundary faces
+    labels = -np.ones((mesh.nfaces, mesh.ncells), dtype=int)
+    for face, cell in np.argwhere(neighbor_cell < 0):
+        ij = lattice[:, cell_nodes[mesh.face_nodes[:, face], cell]]                 # (2, 2) lattice of its nodes
+        for label, (k, side) in enumerate(((0, 0), (1, 0), (0, n[0]), (1, n[1])), start=1):
+            if np.all(ij[k] == side):
+                labels[face, cell] = label
+    mesh.boundary_labels = labels
+    mesh.periodic = bool(per.any())
+    return mesh

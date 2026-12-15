@@ -12,10 +12,13 @@ This folder takes the spec's T20 problem (Euler flow over a symmetric NACA 0012 
 | `airfoil_base.py` | The basic T20 outline: deterministic runs at M = 0.5 and 0.85, with density field and surface-pressure plots. |
 | `airfoil_mc.py` | Monte Carlo driver and analysis. |
 | `airfoil_pce.py` | PCE driver and analysis. Reuses `../pce/pce_basis.py`. |
+| `airfoil_report_figs.py` | Report figures from the stored MC/PCE results (no new solves): inputs vs outputs with PCE main effects, surface Cp coloured by Mach, and a 2 x 2 PCE validation. Writes to the report's `figures/extension_airfoil/`. |
+| `run_uq.py` | Local end-to-end run: a pilot solve at the hardest input corner, then MC, then PCE, each topped up to `-n` runs (default 100, nref 3). |
 
 ## Usage
 
 ```bash
+python run_uq.py                                                     # everything: pilot + 100 MC + 100 PCE on nref 3
 python airfoil_model.py --mach 0.85 --gamma 1.4 --thickness 0.12 --nref 0   # one case
 python airfoil_base.py --nref 0                                              # T20 baseline -> BASE.NREF.0/
 python airfoil_mc.py  -n 100 --workers 8                                     # adds 100 MC samples
