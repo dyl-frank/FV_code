@@ -1,0 +1,18 @@
+BUG: inward normals: simplex normals point into the cell (sign error)
+  mesh.py:  raw_normals = -gradients  ->  raw_normals = gradients
+  Ran 10 tests in 6.000s / FAILED (failures=39)
+  failing tests: test_generated_meshes, test_line_simplices_equal_cartesian_line, test_provided_meshes, test_regression_T4_coarse_unstructured
+
+BUG: missing 1/d! in the simplex area (triangle area = |det J| instead of |det J|/2)
+  mesh.py:  self.cell_volumes = np.abs(jacobian_det) / factorial(dim)  ->  self.cell_volumes = np.abs(jacobian_det)
+  Ran 10 tests in 6.690s / FAILED (failures=36)
+  failing tests: test_generated_meshes, test_periodic_triangles, test_provided_meshes, test_regression_T21_coarse, test_simplex_length_scale_is_inradius
+
+BUG: slip wall loses the pressure on the wall (factor 1/2 on the wall pressure flux)
+  CLAW.py:  flux[1:-1] = P * n  ->  flux[1:-1] = 0.5 * P * n
+  Ran 10 tests in 7.061s / FAILED (failures=1)
+  failing tests: test_regression_T21_coarse
+
+CLEAN source (bug reverted):
+  Ran 10 tests in 6.415s / OK
+  failing tests: none

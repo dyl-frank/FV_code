@@ -85,6 +85,8 @@ class GaugeStepper(FastTimeStepper):
     independent of the snapshot frequency. Bilinear interpolation between the 4 surrounding
     cell centers (nearest cell if any of them is land)."""
 
+    dt_rule = "min_width"                        # the time step the tsunami runs were set up with
+
     def setup_gauges(self, gauges, dom, verbose=True):
         nx, ny = dom.nx, dom.ny
         xc, yc = dom.xc, dom.yc

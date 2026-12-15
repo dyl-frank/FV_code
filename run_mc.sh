@@ -30,7 +30,7 @@ START=$(date +%s)
 WALLTIME=${WALLTIME:-172800}     # seconds; keep equal to h_rt above (or to -l h_rt given to qsub)
 MARGIN=${MARGIN:-600}            # stop starting new samples this long before the limit
 
-N=${N:-0}; SEED=${SEED:-0}; HOURS=${HOURS:-2}; RES=${RES:-3}
+N=${N:-10000}; SEED=${SEED:-0}; HOURS=${HOURS:-2}; RES=${RES:-3}
 ORDER=${ORDER:-1}                              # spatial order: 1 = first order, 2 = MUSCL (minmod)
 SLOTS=${NSLOTS:-24}
 THREADS=${THREADS:-1}                          # numba threads per sample; 1 = one independent sample per core,

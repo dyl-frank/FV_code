@@ -31,7 +31,8 @@ from convergence import convergence_study
 GAMMA = 1.4
 END_TIME = 5.0 * np.sqrt(5.0)
 LX, LY = 20.0, 14.0
-LEVELS = [40, 80, 160, 320]
+LEVELS = [40, 80, 160]          # starting levels; refined further until the order settles
+ADAPT = dict(order_tol=0.05, max_levels=8, max_ncells=320 * 224)
 OUT = Path(__file__).resolve().parent / "convergence"
 
 # Freestream (rho_inf = 1, M_inf = 0.5, P_inf = rho_inf / (gamma M_inf^2), theta = atan(1/2))
@@ -74,6 +75,6 @@ def build(n):
 
 
 if __name__ == "__main__":
-    convergence_study(build, exact, END_TIME, LEVELS, name="T16_first_order", out_dir=OUT,
+    convergence_study(build, exact, END_TIME, LEVELS, name="T16_first_order", out_dir=OUT, **ADAPT,
                       dt_over_h=DT_OVER_H, expected_order=1,
                       var_names=["rho", "rho_v1", "rho_v2", "rho_E"])

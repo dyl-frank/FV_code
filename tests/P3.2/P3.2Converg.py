@@ -18,7 +18,8 @@ from TimeStepping import TimeStepper
 from convergence import convergence_study, periodic_wrap
 
 END_TIME = 2.0
-LEVELS = [100, 200, 400, 800, 1600]
+LEVELS = [100, 200, 400]          # starting levels; refined further until the order settles
+ADAPT = dict(order_tol=0.05, max_levels=8, max_ncells=12800)
 OUT = Path(__file__).resolve().parent / "convergence"
 
 
@@ -51,4 +52,4 @@ def make_build(p):
 
 if __name__ == "__main__":
     for p, label in ((1, "T2_first_order"), (2, "T2_minmod")):
-        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT)
+        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT, **ADAPT)

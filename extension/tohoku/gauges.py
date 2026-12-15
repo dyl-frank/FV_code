@@ -1,8 +1,9 @@
 """Gauge locations, observed records and de-tiding.
 
 Gauge sets
-    DETERMINISTIC_GAUGES   recorded by the deterministic run (tsunami/tsunami.py)
-    all_gauges()           Monte Carlo set: the above + EXTRA_GAUGES + every row of the registry
+    DETERMINISTIC_GAUGES   main gauges (ringed on the gauge map)
+    all_gauges()           the above + EXTRA_GAUGES + every row of the registry; recorded by the
+                           deterministic run (tsunami/tsunami.py) and the Monte Carlo / PCE runs
     gauge_table()          the same gauges with their kind, record file and domain membership
                            (used by the gauge map and the ParaView markers)
 Registry: data/observations/gauges.csv (name, lon, lat, file); `file` is relative to that folder.
@@ -61,7 +62,7 @@ def gauge_kind(name):
 
 def gauge_table(bounds=DOMAIN):
     """One dict per gauge of all_gauges(): name, lon, lat, kind (GAUGE_KINDS), file (observed
-    record or None), deterministic (recorded by tsunami.py), in_domain (inside `bounds`)."""
+    record or None), deterministic (one of the main gauges, DETERMINISTIC_GAUGES), in_domain (inside `bounds`)."""
     files = {r["name"]: (paths.OBSERVATIONS / r["file"] if r["file"] else None) for r in read_registry()}
     lon_min, lon_max, lat_min, lat_max = bounds
     return [dict(name=n, lon=lon, lat=lat, kind=gauge_kind(n), file=files.get(n),

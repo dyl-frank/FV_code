@@ -27,7 +27,8 @@ from convergence import convergence_study
 
 T_STAR = 0.8
 END_TIME = 0.5 * T_STAR
-LEVELS = [100, 200, 400, 800, 1600]
+LEVELS = [100, 200, 400]          # starting levels; refined further until the order settles
+ADAPT = dict(order_tol=0.05, max_levels=8, max_ncells=12800)
 OUT = Path(__file__).resolve().parent / "convergence"
 
 
@@ -54,5 +55,5 @@ def make_build(p):
 
 if __name__ == "__main__":
     for p, label in ((1, "T8_first_order"), (2, "T8_minmod")):
-        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT,
+        convergence_study(make_build(p), exact, END_TIME, LEVELS, name=label, out_dir=OUT, **ADAPT,
                           dt_over_h=0.4)

@@ -2,7 +2,7 @@
 Finite volume code for CFD class final project
 
 # Conventions
-- Indexing first in componenent, then space index.
+- Indexing first in component, then space index.
 
 # Meshes
 Meshes are N-dimensional, cell-centered finite volume meshes (`src/mesh.py`).

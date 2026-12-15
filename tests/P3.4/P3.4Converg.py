@@ -23,7 +23,8 @@ from convergence import convergence_study, periodic_wrap
 
 END_TIME = 6.0 * np.sqrt(2.0)
 BETA = np.array([1.0, 1.0]) / np.sqrt(2.0)
-LEVELS = [20, 40, 80, 160]
+LEVELS = [20, 40, 80]          # starting levels; refined further until the order settles
+ADAPT = dict(order_tol=0.05, max_levels=8, max_ncells=320 * 320)
 OUT = Path(__file__).resolve().parent / "convergence"
 
 
@@ -43,5 +44,5 @@ def build(n):
 
 
 if __name__ == "__main__":
-    convergence_study(build, exact, END_TIME, LEVELS, name="T4_first_order", out_dir=OUT,
+    convergence_study(build, exact, END_TIME, LEVELS, name="T4_first_order", out_dir=OUT, **ADAPT,
                       expected_order=1)
