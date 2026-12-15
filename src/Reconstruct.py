@@ -11,48 +11,101 @@ def reconstruct(Q, mesh, p, slope_method="minmod"):
 # \param[in] Q: cell-centered values of the conserved variables, shape (n_vars, *N)
 # \param[in] mesh: mesh object containing cell widths and heights
 # \param[in] p: degree of the polynomial used for reconstruction
+# \param[in] slope_method: "minmod" (default), "superbee", or "unlim_MUSCL"
 # \param[out] QL: left face values of the conserved variables, shape (n_vars, *N)
 # \param[out] QR: right face values of the conserved variables, shape (n_vars, *N)
 ##################################################################################
     Q = np.asarray(Q)
+
+    shape = (Q.shape[0], mesh.nfaces, mesh.ncells)
    
     # first-order reconstruction (p=1) is just piecewise constant, so we return cell-centered values
     if p == 1:
-        if mesh.dim == 1:
-            return Q, Q # for 1D, return left and right face values
-        return Q, Q, Q, Q # for 2D, return left, right, bottom, top face values
+        return np.broadcast_to(Q[:, None, :], shape).copy() # for 1D, return left and right face values
+
+    if slope_method not in ["minmod", "superbee", "unlim_MUSCL"]:
+        raise ValueError(f"Unknown slope method: {slope_method}")
 
     if p == 2:
-        q_grid = mesh.to_grid(Q)
-
-        if slope_method == "minmod":
-            slope = minmod
-        elif slope_method == "centered":
-            slope = centered_slope
-        else:
-            raise ValueError(f"Unknown slope method: {slope_method}")
-
-        dx = mesh.to_grid(mesh.cell_widths[0])
-        sigmax = slope(q_grid, dx, axis=1)
-
-        QR = q_grid + (dx/2) * sigmax
-        QL = q_grid - (dx/2) * sigmax
-
-        if mesh.dim == 1:
-            return mesh.from_grid(QL), mesh.from_grid(QR) # for 1D, return left and right face values
-        
-        dy = mesh.to_grid(mesh.cell_widths[1])
-        sigmay = slope(q_grid, dy, axis=2)
-
-        Qtop = q_grid + (dy/2) * sigmay
-        Qbottom = q_grid - (dy/2) * sigmay
-
-        return mesh.from_grid(QL), mesh.from_grid(QR), mesh.from_grid(Qbottom), mesh.from_grid(Qtop) # for 2D, return left, right, bottom, top face values
+        if mesh.is_cartesian or mesh.cartesian_axes:
+            return cartesian_faces(Q, mesh, slope_method)
+        raise NotImplementedError(
+            "Second-order reconstruction requires a Cartesian mesh; "
+            "use p=1 for unstructured meshes."
+        )
 
     else:
         raise NotImplementedError("Reconstruction of order p > 2 is not implemented yet.")
         
     
+
+def cartesian_faces(Q, mesh, slope_method="minmod"):
+    """Directional Cartesian slopes using connectivity, including cutout walls.
+
+    Unlimited MUSCL uses a three-point one-sided derivative at physical
+    boundaries, with actual center distances on nonuniform meshes. It falls
+    back to a two-point derivative when only two cells are available, or zero
+    for an isolated cell. Minmod and Superbee retain constant extrapolation
+    at missing neighbors. Periodic connections come directly from the mesh.
+    """
+    faces = np.broadcast_to(
+        Q[:, None, :], (Q.shape[0], mesh.nfaces, mesh.ncells)
+    ).astype(np.result_type(Q.dtype, np.float64), copy=True)
+    cells = np.arange(mesh.ncells)
+    for axis in range(mesh.dim):
+        minus, plus = axis, axis + mesh.dim
+        left = mesh.neighbor_cell[minus]
+        right = mesh.neighbor_cell[plus]
+        left = np.where(left >= 0, left, cells)
+        right = np.where(right >= 0, right, cells)
+        width = mesh.cell_widths[axis]
+        dl = 0.5 * (width + width[left])
+        dr = 0.5 * (width + width[right])
+        a = (Q - Q[:, left]) / dl
+        b = (Q[:, right] - Q) / dr
+        if slope_method == "minmod":
+            slope = np.where(a * b > 0,
+                             np.sign(a) * np.minimum(np.abs(a), np.abs(b)), 0.0)
+        elif slope_method == "superbee":
+            # sigma = phi(a / b) * b, evaluated without division so b=0 is safe.
+            # phi(r) = max(0, min(1, 2*r), min(2, r)).
+            slope = np.where(
+                a * b > 0,
+                np.sign(a) * np.maximum(
+                    np.minimum(2.0 * np.abs(a), np.abs(b)),
+                    np.minimum(np.abs(a), 2.0 * np.abs(b)),
+                ),
+                0.0,
+            )
+        else:
+            slope = (Q[:, right] - Q[:, left]) / (dl + dr)
+            for inward, opposite, direction in ((plus, minus, 1.0),
+                                                 (minus, plus, -1.0)):
+                boundary = ((mesh.neighbor_cell[opposite] < 0) &
+                            (mesh.neighbor_cell[inward] >= 0))
+                indices = cells[boundary]
+                if indices.size == 0:
+                    continue
+                first = mesh.neighbor_cell[inward, indices]
+                h1 = 0.5 * (width[indices] + width[first])
+                first_slope = (Q[:, first] - Q[:, indices]) / (direction * h1)
+                slope[:, indices] = first_slope
+                second = mesh.neighbor_cell[inward, first]
+                available = second >= 0
+                if available.any():
+                    h2 = 0.5 * (width[first[available]] + width[second[available]])
+                    second_slope = (Q[:, second[available]] - Q[:, first[available]]) / (direction * h2)
+                    # Derivative at the boundary cell center of the quadratic
+                    # through that center and the next two inward centers.
+                    slope[:, indices[available]] = (
+                        first_slope[:, available]
+                        - h1[available] * (second_slope - first_slope[:, available])
+                        / (h1[available] + h2)
+                    )
+        faces[:, minus] -= 0.5 * width * slope
+        faces[:, plus] += 0.5 * width * slope
+    return faces
+
 
 def minmod(Q, widths, axis):
 ##################################################################################
@@ -77,8 +130,8 @@ def minmod(Q, widths, axis):
     )
 
 
-def centered_slope(Q, widths, axis):
-    """Unlimited centered slopes using periodic neighbors along a grid axis."""
+def unlim_MUSCL_slope(Q, widths, axis):
+    """Unlimited MUSCL slopes using periodic neighbors along a grid axis."""
     spatial_axis = axis - 1
     d_minus = 0.5 * (widths + np.roll(widths, 1, axis=spatial_axis))
     d_plus = 0.5 * (widths + np.roll(widths, -1, axis=spatial_axis))

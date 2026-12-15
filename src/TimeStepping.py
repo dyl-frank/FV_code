@@ -55,18 +55,26 @@ class TimeStepper:
             output_format: str = "npz",
             output_dir: Path = Path("./output"),
             output_every: int = 0,
-            output_times: list | None = None):
+            output_times: list | None = None,
+            checkpoint: bool = False):
+
+        # Optional on-disk history after every dump, for runs that may fail.
+        # Rewriting the history adds I/O, so other cases retain final-only writes.
 
         t, step = 0.0, 0
-        times, Qs, Fs = [], [], []
+        times, Qs, Fs, steps = [], [], [], []
         # requested snapshot times inside (0, T_end], sorted and unique
         pending = sorted({float(tt) for tt in (output_times or []) if 0.0 < tt <= T_end})
 
         def snapshot():
             self.claw.F = self.riemann_solver.solve_F(self.claw.Q)
             times.append(t)
+            steps.append(step)
             Qs.append(self.claw.Q.copy())
             Fs.append(self.claw.F.copy())
+            if checkpoint:
+                self.write_to_output(np.array(times), np.array(Qs), np.array(Fs),
+                                     output_format, Path(output_dir), steps=np.array(steps))
 
         snapshot() # save initial condition
 
@@ -93,12 +101,13 @@ class TimeStepper:
         if times[-1] != t:                                     # final state, unless just saved
             snapshot()
 
-        self.write_to_output(np.array(times), np.array(Qs), np.array(Fs),
-                             output_format, Path(output_dir))
+        if not checkpoint:
+            self.write_to_output(np.array(times), np.array(Qs), np.array(Fs),
+                                 output_format, Path(output_dir), steps=np.array(steps))
         
         return t
 
-    def write_to_output(self, times, Qs, Fs, output_format="npz", output_dir=Path("./output")):
+    def write_to_output(self, times, Qs, Fs, output_format="npz", output_dir=Path("./output"), steps=None):
         # Q, F: (nsnap, n_vars, ncells); times: (nsnap,)
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -113,11 +122,17 @@ class TimeStepper:
                 fields.setdefault(name, []).append(np.array(arr, dtype=float))
         labeled = {f"f_{name}": np.array(vals) for name, vals in fields.items()}
         labeled["field_names"] = np.array(list(fields))
+        if steps is not None:
+            labeled["steps"] = np.asarray(steps, dtype=int)
 
         if output_format == "npz":
-            np.savez(output_dir / "solution.npz", t=times, x=claw.cell_centers, Q=Qs, F=Fs,
+            # Replace only a complete archive so readers can use the previous
+            # checkpoint while the next is being written.
+            temporary = output_dir / "solution.tmp.npz"
+            np.savez(temporary, t=times, x=claw.cell_centers, Q=Qs, F=Fs,
                      node_coords=mesh.node_coords, cell_nodes=mesh.cell_nodes,
                      element_type=mesh.element_type, **labeled)
+            temporary.replace(output_dir / "solution.npz")
         elif output_format == "npy":
             np.save(output_dir / "t.npy", times)
             np.save(output_dir / "x.npy", claw.cell_centers)
